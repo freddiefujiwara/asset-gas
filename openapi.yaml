@@ -18,7 +18,9 @@ info:
     only to authenticated callers via `action=family_config`.
     The yearly withholding-slip figures live in a Google Sheets
     file named `income` in the data folder and are served only to
-    authenticated callers via `action=income`.
+    authenticated callers via `action=income`, together with yearly
+    cash-out totals aggregated from the Money Forward entries
+    (transfers and double-counted flows excluded).
 servers:
   - url: https://script.google.com/macros/s/<deployment-id>/exec
     description: Google Apps Script web app deployment (replace with the actual deployment URL)

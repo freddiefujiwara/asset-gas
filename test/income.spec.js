@@ -159,6 +159,7 @@ describe('income', () => {
       headers: { Authorization: 'Bearer <redacted>' },
     });
     expect(lastJson()).toEqual({
+      cash_out: [],
       income: [
         {
           year: 2010,
@@ -197,7 +198,7 @@ describe('income', () => {
       parameter: { action: 'income' },
       headers: { Authorization: 'Bearer <redacted>' },
     });
-    expect(lastJson()).toEqual({ income: [] });
+    expect(lastJson()).toEqual({ income: [], cash_out: [] });
   });
 
   it('returns an empty list when the export fails', async () => {
@@ -207,7 +208,7 @@ describe('income', () => {
       parameter: { action: 'income' },
       headers: { Authorization: 'Bearer <redacted>' },
     });
-    expect(lastJson()).toEqual({ income: [] });
+    expect(lastJson()).toEqual({ income: [], cash_out: [] });
   });
 
   it('rejects a caller with no credentials', async () => {
