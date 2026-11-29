@@ -955,7 +955,7 @@ describe('Code.js', () => {
       expect(global.CacheService.getScriptCache).toHaveBeenCalled();
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(JSON.stringify({
         status: true,
-        cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'payload:meta', 'payload:full:0', 'payload:recent:0'],
+        cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'payload:meta', 'payload:full:0', 'payload:recent:0'],
       }));
     });
   });
@@ -1004,7 +1004,7 @@ describe('Code.js', () => {
       const result = Code.preCacheAll();
 
       expect(cache.removeAll).toHaveBeenCalledWith(['mfcf.old']);
-      expect(cache.removeAll).toHaveBeenCalledWith(['0', 'mfcf', 'mfcfMonthlyLiving']);
+      expect(cache.removeAll).toHaveBeenCalledWith(['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly']);
 
       expect(cache.put).toHaveBeenCalledWith('0', expect.any(String), 21600);
       expect(cache.put).toHaveBeenCalledWith('mfcf', JSON.stringify(['mfcf.202601']), 21600);
@@ -1756,7 +1756,7 @@ describe('Code.js', () => {
       Code.doGet({ parameter: { action: 'warm_cache', token: 'expected-token' } });
       expect(global.CacheService.getScriptCache).toHaveBeenCalled();
       const payload = JSON.parse(global.ContentService.createTextOutput.mock.calls.at(-1)[0]);
-      expect(payload).toEqual({ status: true, cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'payload:meta', 'payload:full:0', 'payload:recent:0'] });
+      expect(payload).toEqual({ status: true, cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'payload:meta', 'payload:full:0', 'payload:recent:0'] });
     });
   });
 

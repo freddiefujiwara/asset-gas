@@ -557,8 +557,9 @@ export function preCacheAll() {
   const mfcfKeys = xmlDataByMonth.map((item) => item.key);
   const allXmlEntries = xmlDataByMonth.flatMap((item) => item.entries);
   const monthlyLiving = buildMfcfMonthlyLiving_(allXmlEntries);
+  const cashOut = buildYearlyCashOut_(allXmlEntries);
 
-  cache.removeAll(['0', 'mfcf', 'mfcfMonthlyLiving']);
+  cache.removeAll(['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY]);
   cache.put('0', JSON.stringify(allData), MAX_CACHE_DURATION_SECONDS);
   cache.put('mfcf', JSON.stringify(mfcfKeys), MAX_CACHE_DURATION_SECONDS);
   cache.put(
@@ -566,6 +567,7 @@ export function preCacheAll() {
     JSON.stringify(monthlyLiving),
     MAX_CACHE_DURATION_SECONDS,
   );
+  cache.put(CASH_OUT_CACHE_KEY, JSON.stringify(cashOut), MAX_CACHE_DURATION_SECONDS);
 
   xmlDataByMonth.forEach((item) => {
     cache.put(item.key, JSON.stringify(item.entries), MAX_CACHE_DURATION_SECONDS);
@@ -575,7 +577,7 @@ export function preCacheAll() {
 
   return {
     status: true,
-    cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', ...mfcfKeys, ...payloadKeys],
+    cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY, ...mfcfKeys, ...payloadKeys],
   };
 }
 
@@ -735,7 +737,7 @@ export function doGet(e) {
       return createJsonResponse_(
         JSON.stringify({
           income: getIncomeRows_(),
-          cash_out: buildYearlyCashOut_(getAllXmlDataEntries_()),
+          cash_out: getYearlyCashOut_(),
         }),
       );
     }
@@ -892,6 +894,36 @@ const isCashOutEntry_ = (item) => {
   }
   return true;
 };
+
+const CASH_OUT_CACHE_KEY = 'cashOutYearly';
+
+// The yearly cash-out totals behind a cache: aggregating every
+// mfcf entry is far too slow to run on each income request (tens
+// of seconds once the backfilled years are in), so the result is
+// cached like mfcfMonthlyLiving and refreshed by preCacheAll.
+export function getYearlyCashOut_() {
+  const cached = getCacheValue_(CASH_OUT_CACHE_KEY);
+  if (cached) {
+    try {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (e) {
+      // fall through and recompute
+    }
+  }
+  const rows = buildYearlyCashOut_(getAllXmlDataEntries_());
+  const cache = getScriptCache_();
+  if (cache && cache.put) {
+    try {
+      cache.put(CASH_OUT_CACHE_KEY, JSON.stringify(rows), MAX_CACHE_DURATION_SECONDS);
+    } catch (e) {
+      // caching is best-effort
+    }
+  }
+  return rows;
+}
 
 // Yearly cash-out totals (see isCashOutEntry_) for the income
 // chart, with the number of months that had data in each year so
