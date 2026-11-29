@@ -1323,6 +1323,11 @@ const dashboardMonthlyInvestmentHouseholdYen_ = () =>
 // row per year with a header row, edited by hand. They are served
 // via action=income behind the same auth as the portfolio data;
 // the front end only asks for them outside share mode.
+// The sheet is read as a Drive CSV export over UrlFetch (the same
+// idiom as convertPdfBlobToText_): the manifest pins the OAuth
+// scopes and the spreadsheets scope is not among them, so
+// SpreadsheetApp would throw — and adding the scope would force a
+// re-authorization of the whole web app.
 const INCOME_FILE_NAME = 'income';
 const INCOME_NUMERIC_COLUMNS = new Set([
   'year',
@@ -1348,7 +1353,7 @@ export function parseIncomeValues_(values) {
         return;
       }
       entry[header] = INCOME_NUMERIC_COLUMNS.has(header)
-        ? Number(row[index]) || 0
+        ? Number(String(row[index] ?? '').replace(/,/g, '')) || 0
         : String(row[index] ?? '');
     });
     if (entry.year) {
@@ -1363,8 +1368,17 @@ function getIncomeRows_() {
   if (!files.hasNext()) {
     return [];
   }
-  const sheet = SpreadsheetApp.openById(files.next().getId()).getSheets()[0];
-  return parseIncomeValues_(sheet.getDataRange().getValues());
+  const exported = UrlFetchApp.fetch(
+    `https://www.googleapis.com/drive/v3/files/${files.next().getId()}/export?mimeType=text%2Fcsv`,
+    {
+      headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` },
+      muteHttpExceptions: true,
+    },
+  );
+  if (exported.getResponseCode() !== 200) {
+    return [];
+  }
+  return parseIncomeValues_(Utilities.parseCsv(exported.getContentText()));
 }
 
 function withNoCacheFlag_(payload, noCache) {
