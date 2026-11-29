@@ -731,6 +731,10 @@ export function doGet(e) {
       return createJsonResponse_(JSON.stringify(getFamilyConfig_()));
     }
 
+    if (action === 'income') {
+      return createJsonResponse_(JSON.stringify({ income: getIncomeRows_() }));
+    }
+
     // Cache warming rebuilds the whole aggregated cache from Drive;
     // it sits behind the same authentication as the data itself so an
     // anonymous caller cannot burn the script quota with it. (The
@@ -1312,6 +1316,56 @@ const dashboardSideFireAnnualIncomeYen_ = () => getFamilyConfig_().sideFireAnnua
 const dashboardMonthlyInvestmentStandardSelfYen_ = () => getFamilyConfig_().monthlyInvestmentSelfYen;
 const dashboardMonthlyInvestmentHouseholdYen_ = () =>
   getFamilyConfig_().monthlyInvestmentSelfYen + getFamilyConfig_().monthlyInvestmentSpouseYen;
+
+// --- Income (spreadsheet) ---
+// Yearly withholding-slip figures (payment, deductions, tax) live
+// in a Google Sheets file named "income" in the data folder, one
+// row per year with a header row, edited by hand. They are served
+// via action=income behind the same auth as the portfolio data;
+// the front end only asks for them outside share mode.
+const INCOME_FILE_NAME = 'income';
+const INCOME_NUMERIC_COLUMNS = new Set([
+  'year',
+  'payment',
+  'after_deduction',
+  'deductions_total',
+  'withholding_tax',
+  'social_insurance',
+  'life_insurance_deduction',
+  'housing_loan_deduction',
+]);
+
+export function parseIncomeValues_(values) {
+  if (!Array.isArray(values) || values.length < 2) {
+    return [];
+  }
+  const headers = values[0].map((header) => String(header ?? '').trim());
+  const rows = [];
+  values.slice(1).forEach((row) => {
+    const entry = {};
+    headers.forEach((header, index) => {
+      if (!header) {
+        return;
+      }
+      entry[header] = INCOME_NUMERIC_COLUMNS.has(header)
+        ? Number(row[index]) || 0
+        : String(row[index] ?? '');
+    });
+    if (entry.year) {
+      rows.push(entry);
+    }
+  });
+  return rows.sort((a, b) => a.year - b.year);
+}
+
+function getIncomeRows_() {
+  const files = DriveApp.getFolderById(dataFolderId_()).getFilesByName(INCOME_FILE_NAME);
+  if (!files.hasNext()) {
+    return [];
+  }
+  const sheet = SpreadsheetApp.openById(files.next().getId()).getSheets()[0];
+  return parseIncomeValues_(sheet.getDataRange().getValues());
+}
 
 function withNoCacheFlag_(payload, noCache) {
   return {

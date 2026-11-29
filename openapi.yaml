@@ -16,6 +16,9 @@ info:
     (birth dates, owner rules, funds) is NOT in this repository: it
     lives in the `FAMILY_CONFIG_JSON` script property and is served
     only to authenticated callers via `action=family_config`.
+    The yearly withholding-slip figures live in a Google Sheets
+    file named `income` in the data folder and are served only to
+    authenticated callers via `action=income`.
 servers:
   - url: https://script.google.com/macros/s/<deployment-id>/exec
     description: Google Apps Script web app deployment (replace with the actual deployment URL)
@@ -35,7 +38,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [dashboard_rss, warm_cache, exchange_session, revoke_session, issue_share, revoke_share, family_config]
+            enum: [dashboard_rss, warm_cache, exchange_session, revoke_session, issue_share, revoke_share, family_config, income]
           description: Account/data action to perform
         - name: id_token
           in: query
