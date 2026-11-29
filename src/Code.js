@@ -732,7 +732,12 @@ export function doGet(e) {
     }
 
     if (action === 'income') {
-      return createJsonResponse_(JSON.stringify({ income: getIncomeRows_() }));
+      return createJsonResponse_(
+        JSON.stringify({
+          income: getIncomeRows_(),
+          cash_out: buildYearlyCashOut_(getAllXmlDataEntries_()),
+        }),
+      );
     }
 
     // Cache warming rebuilds the whole aggregated cache from Drive;
@@ -858,6 +863,63 @@ function filterRecentMfcfEntries_(entries) {
     const month = monthOf(item);
     return month >= earliest && month <= latest;
   });
+}
+
+// Whether a Money Forward entry counts toward the yearly cash-out
+// total: real spending only. Transfers are out (they include moves
+// into brokerage accounts, i.e. investing, as well as moves between
+// the user's own accounts), and so are the flows that would double
+// count (card settlements, cash withdrawals, e-money charges — the
+// underlying purchases are recorded separately). Unlike the
+// living-cost classification above, special expenses stay in: this
+// total is everything that actually left, not a living-cost view.
+const isCashOutEntry_ = (item) => {
+  if (snapshotAmountValue_(item?.amount) >= 0) {
+    return false;
+  }
+  if (item?.is_transfer) {
+    return false;
+  }
+  const category = outsideText_(item?.category);
+  if (category.startsWith('現金')) {
+    return false;
+  }
+  if (category.startsWith('カード')) {
+    return false;
+  }
+  if (SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
+    return false;
+  }
+  return true;
+};
+
+// Yearly cash-out totals (see isCashOutEntry_) for the income
+// chart, with the number of months that had data in each year so
+// the client can flag partial years.
+export function buildYearlyCashOut_(entries) {
+  const byYear = {};
+  (Array.isArray(entries) ? entries : []).forEach((item) => {
+    if (!isCashOutEntry_(item)) {
+      return;
+    }
+    const month = outsideText_(item?.date).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return;
+    }
+    const year = month.slice(0, 4);
+    if (!byYear[year]) {
+      byYear[year] = { amount: 0, months: new Set() };
+    }
+    byYear[year].amount += Math.abs(snapshotAmountValue_(item?.amount));
+    byYear[year].months.add(month);
+  });
+  return Object.keys(byYear)
+    .sort()
+    .map((year) => ({
+      year: Number(year),
+      amount: byYear[year].amount,
+      months: byYear[year].months.size,
+    }));
 }
 
 // Trailing living-cost totals by month and large category, using
