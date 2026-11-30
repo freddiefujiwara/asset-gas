@@ -287,6 +287,15 @@ describe('Monthly snapshots', () => {
       const result = Code.computeSnapshotAverages_(entries, '2030-06');
       expect(result).toEqual({ livingCostAverage: 0, incomeAverage: 0, monthCount: 0 });
     });
+
+    it('counts a marketplace/card duplicate pair only once in living cost', () => {
+      const dupEntries = [
+        { date: '2026-01-09', amount: -40000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア' },
+        { date: '2026-01-01', amount: -40000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア 日用品セット' },
+      ];
+      const result = Code.computeSnapshotAverages_(dupEntries, '2026-01');
+      expect(result.livingCostAverage).toBe(40000);
+    });
   });
 
   describe('buildMfcfMonthlyLiving_', () => {
@@ -308,6 +317,16 @@ describe('Monthly snapshots', () => {
     it('returns an empty array for no entries', () => {
       expect(Code.buildMfcfMonthlyLiving_([])).toEqual([]);
       expect(Code.buildMfcfMonthlyLiving_(null)).toEqual([]);
+    });
+
+    it('counts a marketplace/card duplicate pair only once', () => {
+      const result = Code.buildMfcfMonthlyLiving_([
+        { date: '2025-01-09', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町' },
+        { date: '2025-01-01', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町 【ふるさと納税】カメラ' },
+      ]);
+      expect(result).toEqual([
+        { month: '2025-01', byCategory: { '税・社会保障': 400000 } },
+      ]);
     });
   });
 
