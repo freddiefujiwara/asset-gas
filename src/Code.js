@@ -898,6 +898,9 @@ function filterRecentMfcfEntries_(entries) {
 // regular spending under that category, while from 2024 the same
 // transfers arrive as is_transfer rows. Excluding the category keeps
 // the years comparable and matches the money-movement definition.
+// The category-level decisions live in classifySnapshotExpenseType_;
+// this function only adds the amount/transfer gate and the special-
+// expense exception, so the monthly and yearly views share one logic.
 const isCashOutEntry_ = (item) => {
   if (snapshotAmountValue_(item?.amount) >= 0) {
     return false;
@@ -905,23 +908,13 @@ const isCashOutEntry_ = (item) => {
   if (item?.is_transfer) {
     return false;
   }
+  // 「支出」の定義は分類（classifySnapshotExpenseType_）に一本化する。
+  // 特別な支出は分類では除外だが、実支出として含める（唯一の例外）。
   const category = outsideText_(item?.category);
-  if (category.startsWith('現金')) {
-    return false;
+  if (category.startsWith('特別な支出')) {
+    return true;
   }
-  if (category.startsWith('カード')) {
-    return false;
-  }
-  if (category.includes('仕送り')) {
-    return false;
-  }
-  if (isInvestmentEntry_(item)) {
-    return false;
-  }
-  if (SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
-    return false;
-  }
-  return true;
+  return classifySnapshotExpenseType_(item) !== 'exclude';
 };
 
 const CASH_OUT_CACHE_KEY = 'cashOutYearly';
