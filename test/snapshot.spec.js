@@ -347,6 +347,7 @@ describe('Monthly snapshots', () => {
       expect(Code.classifySnapshotExpenseType_({ category: '食費/食費', is_transfer: false })).toBe('fixed');
       expect(Code.classifySnapshotExpenseType_({ category: '食費/外食', is_transfer: false })).toBe('variable');
       expect(Code.classifySnapshotExpenseType_({ category: '特別な支出/旅行', is_transfer: false })).toBe('exclude');
+      expect(Code.classifySnapshotExpenseType_({ category: 'その他/仕送り', is_transfer: false })).toBe('exclude');
       expect(Code.classifySnapshotExpenseType_({ category: '電子マネー/チャージ', is_transfer: false })).toBe('exclude');
       expect(Code.classifySnapshotExpenseType_({ category: '食費/外食', is_transfer: true })).toBe('exclude');
     });

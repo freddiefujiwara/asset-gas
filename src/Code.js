@@ -325,6 +325,8 @@ export function classifySnapshotExpenseType_(item) {
 
   if (item?.is_transfer) return 'exclude';
   if (isInvestmentEntry_(item)) return 'exclude';
+  // 仕送りは年次キャッシュアウトと同じく資金移動として除く。
+  if (category.includes('仕送り')) return 'exclude';
   if (category.startsWith('特別な支出')) return 'exclude';
   if (category.startsWith('現金')) return 'exclude';
   if (category.startsWith('カード')) return 'exclude';
@@ -855,10 +857,13 @@ function getAggregatedCachedData_(scope = 'full') {
 
 function attachMfcfEntries_(allData, mfcfEntries, scope = 'full', monthlyLiving = null) {
   const allEntries = Array.isArray(mfcfEntries) ? mfcfEntries : [];
+  // 年次キャッシュアウトと同じ土俵に揃えるため、明細の配信時点でも
+  // 二重取り込みの除去を適用する（月次・明細・FIRE計算の全てが対象になる）。
+  const deduped = dedupeDuplicateImports_(allEntries);
   return {
     ...allData,
-    mfcf: scope === 'recent' ? filterRecentMfcfEntries_(allEntries) : allEntries,
-    mfcfMonthlyLiving: monthlyLiving ?? buildMfcfMonthlyLiving_(allEntries),
+    mfcf: scope === 'recent' ? filterRecentMfcfEntries_(deduped) : deduped,
+    mfcfMonthlyLiving: monthlyLiving ?? buildMfcfMonthlyLiving_(deduped),
     mfcfScope: scope === 'recent' ? 'recent' : 'full',
     weights: buildRegionWeights_(allData ? allData[REGION_WEIGHTS_KEY] : null),
   };
