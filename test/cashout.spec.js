@@ -38,6 +38,15 @@ describe('buildYearlyCashOut_', () => {
     expect(rows).toEqual([{ year: 2025, amount: 1500, months: 1 }]);
   });
 
+  it('excludes remittances (仕送り) as money movements', () => {
+    const rows = Code.buildYearlyCashOut_([
+      { date: '2023-01-01', amount: -120000, category: 'その他/仕送り', is_transfer: false },
+      { date: '2023-01-02', amount: -800000, category: 'その他/仕送り', is_transfer: false },
+      { date: '2023-01-03', amount: -1500, category: '食費/食料品', is_transfer: false },
+    ]);
+    expect(rows).toEqual([{ year: 2023, amount: 1500, months: 1 }]);
+  });
+
   it('serves getYearlyCashOut_ from the script cache when present', async () => {
     const store = new Map([
       ['cashOutYearly', JSON.stringify([{ year: 2025, amount: 123, months: 2 }])],
