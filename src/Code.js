@@ -308,10 +308,23 @@ const snapshotAmountValue_ = (value) => {
   return Number.isFinite(number) ? number : 0;
 };
 
+// Investments are not spending: business investments (the 事業投資
+// category) and crypto spot purchases (現物取引 in the entry name —
+// Rakuten Wallet's wording) are money placed, not money consumed.
+// Both the cash-out total and the living-cost classification leave
+// them out so the two views agree.
+const isInvestmentEntry_ = (item) => {
+  if (outsideText_(item?.category).includes('事業投資')) {
+    return true;
+  }
+  return outsideText_(item?.name).includes('現物取引');
+};
+
 export function classifySnapshotExpenseType_(item) {
   const category = outsideText_(item?.category);
 
   if (item?.is_transfer) return 'exclude';
+  if (isInvestmentEntry_(item)) return 'exclude';
   if (category.startsWith('特別な支出')) return 'exclude';
   if (category.startsWith('現金')) return 'exclude';
   if (category.startsWith('カード')) return 'exclude';
@@ -897,6 +910,9 @@ const isCashOutEntry_ = (item) => {
   if (category.includes('仕送り')) {
     return false;
   }
+  if (isInvestmentEntry_(item)) {
+    return false;
+  }
   if (SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
     return false;
   }
@@ -935,53 +951,67 @@ export function getYearlyCashOut_() {
 
 // Rakuten Ichiba orders paid with a Rakuten Card are imported by
 // Money Forward twice: once from my Rakuten (store name + product
-// name) and once from the card (store name only), in the same month
-// for the same amount. Counting both inflates every spending total
-// (hometown-tax donations were the largest case), so drop the
-// short-named (card) row of each such pair and keep the long-named
-// (marketplace) row, which carries the product detail. Pairs match
-// 1:1 — two long rows can drop at most two short rows — and rows
-// whose names are exactly equal are left alone: those are genuine
-// repeat purchases, not double imports.
+// name) and once from the card (store name only), for the same
+// amount and within a few days of each other. Counting both
+// inflates every spending total (hometown-tax donations were the
+// largest case), so drop the short-named (card) row of each such
+// pair and keep the long-named (marketplace) row, which carries
+// the product detail. The pair window is 31 days so a month-end
+// order whose card row lands in the next month still matches.
+// Pairs match 1:1 — each long row drops at most one short row,
+// the closest in date — and rows whose names are exactly equal
+// are left alone: those are genuine repeat purchases, not double
+// imports.
 export function dedupeMarketplaceCardPairs_(entries) {
   const list = Array.isArray(entries) ? entries : [];
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const groups = new Map();
   list.forEach((item, index) => {
     const amount = snapshotAmountValue_(item?.amount);
     if (amount >= 0 || item?.is_transfer) {
       return;
     }
-    const month = outsideText_(item?.date).slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(month)) {
+    const time = Date.parse(outsideText_(item?.date));
+    if (!Number.isFinite(time)) {
       return;
     }
-    const key = `${month}|${amount}`;
-    if (!groups.has(key)) {
-      groups.set(key, []);
+    if (!groups.has(amount)) {
+      groups.set(amount, []);
     }
-    groups.get(key).push(index);
+    groups.get(amount).push({ index, time, name: outsideText_(item?.name) });
   });
   const dropped = new Set();
-  groups.forEach((indexes) => {
-    const named = indexes
-      .map((index) => ({ index, name: outsideText_(list[index]?.name) }))
-      .filter((row) => row.name.length >= 3);
-    const longCount = named.filter((row) =>
-      named.some(
-        (other) => other.name.length < row.name.length && row.name.startsWith(other.name),
-      ),
-    ).length;
-    let budget = longCount;
+  groups.forEach((rows) => {
+    const named = rows
+      .filter((row) => row.name.length >= 3)
+      .sort((a, b) => a.time - b.time);
+    const usedShorts = new Set();
     named
       .filter((row) =>
         named.some(
-          (other) => other.name.length > row.name.length && other.name.startsWith(row.name),
+          (other) => other.name.length < row.name.length && row.name.startsWith(other.name),
         ),
       )
-      .forEach((row) => {
-        if (budget > 0) {
-          dropped.add(row.index);
-          budget -= 1;
+      .forEach((long) => {
+        let best = null;
+        named.forEach((short) => {
+          if (short.name.length >= long.name.length || usedShorts.has(short.index)) {
+            return;
+          }
+          if (!long.name.startsWith(short.name)) {
+            return;
+          }
+          const diff = Math.abs(long.time - short.time);
+          if (diff > 31 * DAY_MS) {
+            return;
+          }
+          if (!best || diff < best.diff) {
+            best = { index: short.index, diff };
+          }
+        });
+        if (best) {
+          usedShorts.add(best.index);
+          dropped.add(best.index);
         }
       });
   });

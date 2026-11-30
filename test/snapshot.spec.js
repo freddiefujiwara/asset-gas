@@ -328,6 +328,17 @@ describe('Monthly snapshots', () => {
         { month: '2025-01', byCategory: { '税・社会保障': 400000 } },
       ]);
     });
+
+    it('leaves investments out of living cost', () => {
+      const result = Code.buildMfcfMonthlyLiving_([
+        { date: '2023-03-06', amount: -501215, category: 'その他/事業投資', is_transfer: false, name: 'PBタカタ マサアキ' },
+        { date: '2023-03-07', amount: -100000, category: 'その他/雑費', is_transfer: false, name: 'ラクテンウォレットカブシキガイシャ 現物取引' },
+        { date: '2023-03-08', amount: -3000, category: '食費/食料品', is_transfer: false, name: 'スーパー' },
+      ]);
+      expect(result).toEqual([
+        { month: '2023-03', byCategory: { '食費': 3000 } },
+      ]);
+    });
   });
 
   describe('classifySnapshotExpenseType_', () => {
