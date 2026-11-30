@@ -38,6 +38,21 @@ describe('buildYearlyCashOut_', () => {
     expect(rows).toEqual([{ year: 2025, amount: 1500, months: 1 }]);
   });
 
+  it('serves getYearlyCashOut_ from the script cache when present', async () => {
+    const store = new Map([
+      ['cashOutYearly', JSON.stringify([{ year: 2025, amount: 123, months: 2 }])],
+    ]);
+    global.CacheService = {
+      getScriptCache: () => ({
+        get: (key) => (store.has(key) ? store.get(key) : null),
+        put: (key, value) => store.set(key, value),
+        removeAll: () => {},
+      }),
+    };
+    // No DriveApp mock on purpose: a cache hit must not touch Drive.
+    expect(Code.getYearlyCashOut_()).toEqual([{ year: 2025, amount: 123, months: 2 }]);
+  });
+
   it('tolerates missing and malformed input', () => {
     expect(Code.buildYearlyCashOut_(null)).toEqual([]);
     expect(Code.buildYearlyCashOut_([])).toEqual([]);
