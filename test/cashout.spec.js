@@ -47,6 +47,15 @@ describe('buildYearlyCashOut_', () => {
     expect(rows).toEqual([{ year: 2023, amount: 1500, months: 1 }]);
   });
 
+  it('leaves investments out of the cash-out total', () => {
+    const rows = Code.buildYearlyCashOut_([
+      { date: '2023-03-06', amount: -501215, category: 'その他/事業投資', is_transfer: false, name: 'PBタカタ マサアキ' },
+      { date: '2020-08-04', amount: -100000, category: 'その他/雑費', is_transfer: false, name: 'ラクテンウォレットカブシキガイシャ 現物取引' },
+      { date: '2020-08-10', amount: -2000, category: '食費/食料品', is_transfer: false, name: 'スーパー' },
+    ]);
+    expect(rows).toEqual([{ year: 2020, amount: 2000, months: 1 }]);
+  });
+
   it('counts a marketplace/card duplicate pair only once', () => {
     const rows = Code.buildYearlyCashOut_([
       { date: '2025-01-09', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町' },
@@ -90,8 +99,8 @@ describe('buildYearlyCashOut_', () => {
       // exact same name twice in one month: a genuine repeat purchase
       { date: '2025-03-01', amount: -3000, category: '交通費/電車', is_transfer: false, name: 'PASMO オートチャージ' },
       { date: '2025-03-02', amount: -3000, category: '交通費/電車', is_transfer: false, name: 'PASMO オートチャージ' },
-      // prefix pair split across months: not a duplicate import
-      { date: '2025-03-03', amount: -5000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
+      // prefix pair more than 31 days apart: not a duplicate import
+      { date: '2025-01-05', amount: -5000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
       { date: '2025-04-01', amount: -5000, category: '食費/食料品', is_transfer: false, name: '店舗名 商品名' },
       // prefix pair with different amounts in one month: not a pair
       { date: '2025-04-02', amount: -7000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
@@ -106,6 +115,15 @@ describe('buildYearlyCashOut_', () => {
     expect(kept.filter((e) => e.amount === -5000)).toHaveLength(2);
     expect(kept.filter((e) => e.amount === -9000)).toHaveLength(1);
     expect(kept.find((e) => e.amount === -9000).name).toBe('店舗名 商品名');
+  });
+
+  it('drops the short row of a pair that straddles a month boundary', () => {
+    const kept = Code.dedupeMarketplaceCardPairs_([
+      { date: '2025-03-30', amount: -13014, category: '食費/食料品', is_transfer: false, name: '新宿高野楽天市場店' },
+      { date: '2025-04-02', amount: -13014, category: '食費/食料品', is_transfer: false, name: '新宿高野楽天市場店 【公式】果実ピュアゼリー' },
+    ]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0].name).toContain('【公式】');
   });
 
   it('matches pairs one-to-one when short rows outnumber long rows', () => {
