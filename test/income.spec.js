@@ -31,6 +31,7 @@ describe('income', () => {
     'housing_loan_deduction',
     'payer',
     'note',
+    'resident_tax',
   ];
 
   // Minimal CSV parser with double-quote support, standing in for
@@ -67,9 +68,9 @@ describe('income', () => {
     exportStatus = 200;
     csvText = [
       HEADER.join(','),
-      '2025,令和7年,"17,720,836","15,770,836","1,981,448","3,077,600","1,981,448",0,0,楽天グループ株式会社,',
-      '2010,平成22年,"6,582,285","4,724,000","1,577,839","8,200","817,839",0,"208,900",楽天株式会社,入社の年',
-      ',,,,,,,,,,',
+      '2025,令和7年,"17,720,836","15,770,836","1,981,448","3,077,600","1,981,448",0,0,楽天グループ株式会社,,993803',
+      '2010,平成22年,"6,582,285","4,724,000","1,577,839","8,200","817,839",0,"208,900",楽天株式会社,入社の年,',
+      ',,,,,,,,,,,',
     ].join('\n');
 
     scriptProperties = {
@@ -173,6 +174,7 @@ describe('income', () => {
           housing_loan_deduction: 208900,
           payer: '楽天株式会社',
           note: '入社の年',
+          resident_tax: 0,
         },
         {
           year: 2025,
@@ -186,6 +188,7 @@ describe('income', () => {
           housing_loan_deduction: 0,
           payer: '楽天グループ株式会社',
           note: '',
+          resident_tax: 993803,
         },
       ],
     });
@@ -227,10 +230,11 @@ describe('income', () => {
     const Code = await importCode();
     const rows = Code.parseIncomeValues_([
       HEADER,
-      ['2020', '令和2年', '13,462,017', '11,362,017', '2,114,749', '1,547,300', '1,609,587', '25,162', '0', '楽天株式会社', ''],
+      ['2020', '令和2年', '13,462,017', '11,362,017', '2,114,749', '1,547,300', '1,609,587', '25,162', '0', '楽天株式会社', '', '760,718'],
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0].payment).toBe(13462017);
     expect(rows[0].life_insurance_deduction).toBe(25162);
+    expect(rows[0].resident_tax).toBe(760718);
   });
 });
