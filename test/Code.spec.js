@@ -1505,7 +1505,9 @@ describe('Code.js', () => {
       const [year, month] = monthKey.split('-').map(Number);
       return monthKeyOf(new Date(year, month - 1 + delta, 1));
     };
-    const nowDate = new Date();
+    // ダッシュボードの判定は JST 基準なので、フィクスチャの月も JST で組む
+    // （UTC 環境では月がずれて要確認の対象月が食い違うため）。
+    const nowDate = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Tokyo' }));
     const currentMonth = monthKeyOf(nowDate);
     const lastMonth = shiftMonthKey(currentMonth, -1);
     const todayKey = `${currentMonth}-${String(nowDate.getDate()).padStart(2, '0')}`;
