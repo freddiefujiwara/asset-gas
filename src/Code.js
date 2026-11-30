@@ -875,6 +875,11 @@ function filterRecentMfcfEntries_(entries) {
 // underlying purchases are recorded separately). Unlike the
 // living-cost classification above, special expenses stay in: this
 // total is everything that actually left, not a living-cost view.
+// Remittances (仕送り) are out too: up to 2023 the monthly bank
+// transfers to the user's own accounts and spouse were recorded as
+// regular spending under that category, while from 2024 the same
+// transfers arrive as is_transfer rows. Excluding the category keeps
+// the years comparable and matches the money-movement definition.
 const isCashOutEntry_ = (item) => {
   if (snapshotAmountValue_(item?.amount) >= 0) {
     return false;
@@ -887,6 +892,9 @@ const isCashOutEntry_ = (item) => {
     return false;
   }
   if (category.startsWith('カード')) {
+    return false;
+  }
+  if (category.includes('仕送り')) {
     return false;
   }
   if (SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
