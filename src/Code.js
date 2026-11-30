@@ -342,7 +342,7 @@ export function computeSnapshotAverages_(mfcfEntries, monthKey) {
   const windowMonths = new Set(snapshotMonthWindow_(monthKey));
   const monthly = {};
 
-  (Array.isArray(mfcfEntries) ? mfcfEntries : []).forEach((item) => {
+  dedupeMarketplaceCardPairs_(mfcfEntries).forEach((item) => {
     if (item?.is_transfer) {
       return;
     }
@@ -933,12 +933,67 @@ export function getYearlyCashOut_() {
   return rows;
 }
 
+// Rakuten Ichiba orders paid with a Rakuten Card are imported by
+// Money Forward twice: once from my Rakuten (store name + product
+// name) and once from the card (store name only), in the same month
+// for the same amount. Counting both inflates every spending total
+// (hometown-tax donations were the largest case), so drop the
+// short-named (card) row of each such pair and keep the long-named
+// (marketplace) row, which carries the product detail. Pairs match
+// 1:1 — two long rows can drop at most two short rows — and rows
+// whose names are exactly equal are left alone: those are genuine
+// repeat purchases, not double imports.
+export function dedupeMarketplaceCardPairs_(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const groups = new Map();
+  list.forEach((item, index) => {
+    const amount = snapshotAmountValue_(item?.amount);
+    if (amount >= 0 || item?.is_transfer) {
+      return;
+    }
+    const month = outsideText_(item?.date).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return;
+    }
+    const key = `${month}|${amount}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+    groups.get(key).push(index);
+  });
+  const dropped = new Set();
+  groups.forEach((indexes) => {
+    const named = indexes
+      .map((index) => ({ index, name: outsideText_(list[index]?.name) }))
+      .filter((row) => row.name.length >= 3);
+    const longCount = named.filter((row) =>
+      named.some(
+        (other) => other.name.length < row.name.length && row.name.startsWith(other.name),
+      ),
+    ).length;
+    let budget = longCount;
+    named
+      .filter((row) =>
+        named.some(
+          (other) => other.name.length > row.name.length && other.name.startsWith(row.name),
+        ),
+      )
+      .forEach((row) => {
+        if (budget > 0) {
+          dropped.add(row.index);
+          budget -= 1;
+        }
+      });
+  });
+  return list.filter((_, index) => !dropped.has(index));
+}
+
 // Yearly cash-out totals (see isCashOutEntry_) for the income
 // chart, with the number of months that had data in each year so
 // the client can flag partial years.
 export function buildYearlyCashOut_(entries) {
   const byYear = {};
-  (Array.isArray(entries) ? entries : []).forEach((item) => {
+  dedupeMarketplaceCardPairs_(entries).forEach((item) => {
     if (!isCashOutEntry_(item)) {
       return;
     }
@@ -968,7 +1023,7 @@ export function buildYearlyCashOut_(entries) {
 // living-cost averages without downloading every mfcf row.
 export function buildMfcfMonthlyLiving_(entries) {
   const byMonth = {};
-  (Array.isArray(entries) ? entries : []).forEach((item) => {
+  dedupeMarketplaceCardPairs_(entries).forEach((item) => {
     const amount = snapshotAmountValue_(item?.amount);
     if (amount >= 0) {
       return;

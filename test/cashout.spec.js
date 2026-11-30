@@ -47,6 +47,15 @@ describe('buildYearlyCashOut_', () => {
     expect(rows).toEqual([{ year: 2023, amount: 1500, months: 1 }]);
   });
 
+  it('counts a marketplace/card duplicate pair only once', () => {
+    const rows = Code.buildYearlyCashOut_([
+      { date: '2025-01-09', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町' },
+      { date: '2025-01-01', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町 【ふるさと納税】カメラ' },
+      { date: '2025-01-15', amount: -1500, category: '食費/食料品', is_transfer: false, name: 'スーパー' },
+    ]);
+    expect(rows).toEqual([{ year: 2025, amount: 401500, months: 1 }]);
+  });
+
   it('serves getYearlyCashOut_ from the script cache when present', async () => {
     const store = new Map([
       ['cashOutYearly', JSON.stringify([{ year: 2025, amount: 123, months: 2 }])],
@@ -60,6 +69,65 @@ describe('buildYearlyCashOut_', () => {
     };
     // No DriveApp mock on purpose: a cache hit must not touch Drive.
     expect(Code.getYearlyCashOut_()).toEqual([{ year: 2025, amount: 123, months: 2 }]);
+  });
+
+  it('tolerates missing and malformed input', () => {
+    expect(Code.dedupeMarketplaceCardPairs_(null)).toEqual([]);
+    expect(Code.dedupeMarketplaceCardPairs_([])).toEqual([]);
+  });
+
+  it('drops only the short-named row of a duplicate pair', () => {
+    const kept = Code.dedupeMarketplaceCardPairs_([
+      { date: '2024-01-03', amount: -450000, category: '税・社会保障/所得税・住民税', is_transfer: false, name: '長野県飯山市' },
+      { date: '2024-01-01', amount: -450000, category: '税・社会保障/所得税・住民税', is_transfer: false, name: '長野県飯山市 【ふるさと納税】パソコン' },
+    ]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0].name).toContain('【ふるさと納税】');
+  });
+
+  it('keeps exact-name duplicates, other months and other amounts', () => {
+    const entries = [
+      // exact same name twice in one month: a genuine repeat purchase
+      { date: '2025-03-01', amount: -3000, category: '交通費/電車', is_transfer: false, name: 'PASMO オートチャージ' },
+      { date: '2025-03-02', amount: -3000, category: '交通費/電車', is_transfer: false, name: 'PASMO オートチャージ' },
+      // prefix pair split across months: not a duplicate import
+      { date: '2025-03-03', amount: -5000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
+      { date: '2025-04-01', amount: -5000, category: '食費/食料品', is_transfer: false, name: '店舗名 商品名' },
+      // prefix pair with different amounts in one month: not a pair
+      { date: '2025-04-02', amount: -7000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
+      { date: '2025-04-03', amount: -8000, category: '食費/食料品', is_transfer: false, name: '店舗名 商品名' },
+      // a real duplicate pair in one month: the short row drops
+      { date: '2025-04-04', amount: -9000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
+      { date: '2025-04-05', amount: -9000, category: '食費/食料品', is_transfer: false, name: '店舗名 商品名' },
+    ];
+    const kept = Code.dedupeMarketplaceCardPairs_(entries);
+    expect(kept).toHaveLength(7);
+    expect(kept.filter((e) => e.amount === -3000)).toHaveLength(2);
+    expect(kept.filter((e) => e.amount === -5000)).toHaveLength(2);
+    expect(kept.filter((e) => e.amount === -9000)).toHaveLength(1);
+    expect(kept.find((e) => e.amount === -9000).name).toBe('店舗名 商品名');
+  });
+
+  it('matches pairs one-to-one when short rows outnumber long rows', () => {
+    const kept = Code.dedupeMarketplaceCardPairs_([
+      { date: '2025-05-01', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア' },
+      { date: '2025-05-02', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア' },
+      { date: '2025-05-03', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア 日用品セット' },
+    ]);
+    expect(kept).toHaveLength(2);
+  });
+
+  it('ignores income, transfers and rows without a usable month', () => {
+    const entries = [
+      { date: '2025-06-01', amount: 10000, category: '収入/給与', is_transfer: false, name: '会社' },
+      { date: '2025-06-01', amount: 10000, category: '収入/給与', is_transfer: false, name: '会社 振込' },
+      { date: '2025-06-01', amount: -10000, category: '振替', is_transfer: true, name: '口座' },
+      { date: '2025-06-01', amount: -10000, category: '振替', is_transfer: true, name: '口座 移動' },
+      { date: '', amount: -10000, category: '食費/食料品', is_transfer: false, name: '店舗' },
+      { date: '', amount: -10000, category: '食費/食料品', is_transfer: false, name: '店舗 商品' },
+      null,
+    ];
+    expect(Code.dedupeMarketplaceCardPairs_(entries)).toHaveLength(7);
   });
 
   it('tolerates missing and malformed input', () => {
