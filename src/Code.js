@@ -1580,6 +1580,7 @@ const INCOME_NUMERIC_COLUMNS = new Set([
   'social_insurance',
   'life_insurance_deduction',
   'housing_loan_deduction',
+  'resident_tax',
 ]);
 
 export function parseIncomeValues_(values) {
