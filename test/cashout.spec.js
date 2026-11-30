@@ -47,6 +47,14 @@ describe('buildYearlyCashOut_', () => {
     expect(rows).toEqual([{ year: 2023, amount: 1500, months: 1 }]);
   });
 
+  it('counts an exact duplicate import only once in the cash-out total', () => {
+    const rows = Code.buildYearlyCashOut_([
+      { date: '2025-01-18', amount: -50210, category: '特別な支出/家具・家電', is_transfer: false, name: 'ダイワサイクル - 川口鳩ヶ谷店' },
+      { date: '2025-01-18', amount: -50210, category: '特別な支出/その他特別な支出', is_transfer: false, name: 'ダイワサイクル - 川口鳩ヶ谷店' },
+    ]);
+    expect(rows).toEqual([{ year: 2025, amount: 50210, months: 1 }]);
+  });
+
   it('leaves investments out of the cash-out total', () => {
     const rows = Code.buildYearlyCashOut_([
       { date: '2023-03-06', amount: -501215, category: 'その他/事業投資', is_transfer: false, name: 'PBタカタ マサアキ' },
@@ -81,12 +89,12 @@ describe('buildYearlyCashOut_', () => {
   });
 
   it('tolerates missing and malformed input', () => {
-    expect(Code.dedupeMarketplaceCardPairs_(null)).toEqual([]);
-    expect(Code.dedupeMarketplaceCardPairs_([])).toEqual([]);
+    expect(Code.dedupeDuplicateImports_(null)).toEqual([]);
+    expect(Code.dedupeDuplicateImports_([])).toEqual([]);
   });
 
   it('drops only the short-named row of a duplicate pair', () => {
-    const kept = Code.dedupeMarketplaceCardPairs_([
+    const kept = Code.dedupeDuplicateImports_([
       { date: '2024-01-03', amount: -450000, category: '税・社会保障/所得税・住民税', is_transfer: false, name: '長野県飯山市' },
       { date: '2024-01-01', amount: -450000, category: '税・社会保障/所得税・住民税', is_transfer: false, name: '長野県飯山市 【ふるさと納税】パソコン' },
     ]);
@@ -109,7 +117,7 @@ describe('buildYearlyCashOut_', () => {
       { date: '2025-04-04', amount: -9000, category: '食費/食料品', is_transfer: false, name: '店舗名' },
       { date: '2025-04-05', amount: -9000, category: '食費/食料品', is_transfer: false, name: '店舗名 商品名' },
     ];
-    const kept = Code.dedupeMarketplaceCardPairs_(entries);
+    const kept = Code.dedupeDuplicateImports_(entries);
     expect(kept).toHaveLength(7);
     expect(kept.filter((e) => e.amount === -3000)).toHaveLength(2);
     expect(kept.filter((e) => e.amount === -5000)).toHaveLength(2);
@@ -118,7 +126,7 @@ describe('buildYearlyCashOut_', () => {
   });
 
   it('drops the short row of a pair that straddles a month boundary', () => {
-    const kept = Code.dedupeMarketplaceCardPairs_([
+    const kept = Code.dedupeDuplicateImports_([
       { date: '2025-03-30', amount: -13014, category: '食費/食料品', is_transfer: false, name: '新宿高野楽天市場店' },
       { date: '2025-04-02', amount: -13014, category: '食費/食料品', is_transfer: false, name: '新宿高野楽天市場店 【公式】果実ピュアゼリー' },
     ]);
@@ -126,8 +134,28 @@ describe('buildYearlyCashOut_', () => {
     expect(kept[0].name).toContain('【公式】');
   });
 
+  it('drops exact rows whose categories disagree, keeping the classified one', () => {
+    const kept = Code.dedupeDuplicateImports_([
+      { date: '2025-01-18', amount: -50210, category: '特別な支出/その他特別な支出', is_transfer: false, name: 'ダイワサイクル - 川口鳩ヶ谷店' },
+      { date: '2025-01-18', amount: -50210, category: '特別な支出/家具・家電', is_transfer: false, name: 'ダイワサイクル - 川口鳩ヶ谷店' },
+      { date: '2025-01-25', amount: -3705, category: '未分類/未分類', is_transfer: false, name: 'かっぱ寿司 - かっぱ寿司 草加店' },
+      { date: '2025-01-25', amount: -3705, category: '食費/食費', is_transfer: false, name: 'かっぱ寿司 - かっぱ寿司 草加店' },
+    ]);
+    expect(kept).toHaveLength(2);
+    expect(kept.find((e) => e.amount === -3705).category).toBe('食費/食費');
+  });
+
+  it('keeps exact rows whose categories agree (genuine repeat purchases)', () => {
+    const kept = Code.dedupeDuplicateImports_([
+      { date: '2019-03-11', amount: -18920, category: '交通費/電車', is_transfer: false, name: 'スマ-トイ-エツクス ジエイア' },
+      { date: '2019-03-11', amount: -18920, category: '交通費/電車', is_transfer: false, name: 'スマ-トイ-エツクス ジエイア' },
+      { date: '2019-03-11', amount: -18920, category: '交通費/電車', is_transfer: false, name: 'スマ-トイ-エツクス ジエイア' },
+    ]);
+    expect(kept).toHaveLength(3);
+  });
+
   it('matches pairs one-to-one when short rows outnumber long rows', () => {
-    const kept = Code.dedupeMarketplaceCardPairs_([
+    const kept = Code.dedupeDuplicateImports_([
       { date: '2025-05-01', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア' },
       { date: '2025-05-02', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア' },
       { date: '2025-05-03', amount: -10000, category: '日用品/日用品', is_transfer: false, name: 'ドラッグストア 日用品セット' },
@@ -145,7 +173,7 @@ describe('buildYearlyCashOut_', () => {
       { date: '', amount: -10000, category: '食費/食料品', is_transfer: false, name: '店舗 商品' },
       null,
     ];
-    expect(Code.dedupeMarketplaceCardPairs_(entries)).toHaveLength(7);
+    expect(Code.dedupeDuplicateImports_(entries)).toHaveLength(7);
   });
 
   it('tolerates missing and malformed input', () => {
