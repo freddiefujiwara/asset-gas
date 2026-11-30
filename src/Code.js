@@ -321,18 +321,14 @@ const isInvestmentEntry_ = (item) => {
 };
 
 export function classifySnapshotExpenseType_(item) {
+  // The exclusion rules live in the cash-out definition
+  // (isExcludedFromCashOut_); this classification only adds the
+  // living-cost split on top of it. Special expenses are real
+  // spending, so the cash-out total keeps them, but they are not
+  // living cost and stay out here.
+  if (isExcludedFromCashOut_(item)) return 'exclude';
   const category = outsideText_(item?.category);
-
-  if (item?.is_transfer) return 'exclude';
-  if (isInvestmentEntry_(item)) return 'exclude';
-  // 仕送りは年次キャッシュアウトと同じく資金移動として除く。
-  if (category.includes('仕送り')) return 'exclude';
   if (category.startsWith('特別な支出')) return 'exclude';
-  if (category.startsWith('現金')) return 'exclude';
-  if (category.startsWith('カード')) return 'exclude';
-  if (SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
-    return 'exclude';
-  }
   if (SNAPSHOT_FIXED_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword))) {
     return 'fixed';
   }
@@ -885,36 +881,50 @@ function filterRecentMfcfEntries_(entries) {
   });
 }
 
+// Whether a Money Forward entry is not spending at all. This is the
+// core of the yearly cash-out definition, and the exclusion rules
+// live here only: the living-cost classification
+// (classifySnapshotExpenseType_) builds on top of this, never the
+// other way around. Transfers are out (they include moves into
+// brokerage accounts, i.e. investing, as well as moves between the
+// user's own accounts), investments are out, remittances (仕送り)
+// are out (up to 2023 the monthly bank transfers to the user's own
+// accounts and spouse were recorded as regular spending under that
+// category, while from 2024 the same transfers arrive as is_transfer
+// rows — excluding the category keeps the years comparable), and so
+// are the flows that would double count (card settlements, cash
+// withdrawals, e-money charges — the underlying purchases are
+// recorded separately). Special expenses are NOT excluded here:
+// they are real spending, and only the living-cost classification
+// leaves them out.
+const isExcludedFromCashOut_ = (item) => {
+  if (item?.is_transfer) {
+    return true;
+  }
+  if (isInvestmentEntry_(item)) {
+    return true;
+  }
+  const category = outsideText_(item?.category);
+  if (category.includes('仕送り')) {
+    return true;
+  }
+  if (category.startsWith('現金')) {
+    return true;
+  }
+  if (category.startsWith('カード')) {
+    return true;
+  }
+  return SNAPSHOT_EXCLUDE_CATEGORY_KEYWORDS.some((keyword) => category.includes(keyword));
+};
+
 // Whether a Money Forward entry counts toward the yearly cash-out
-// total: real spending only. Transfers are out (they include moves
-// into brokerage accounts, i.e. investing, as well as moves between
-// the user's own accounts), and so are the flows that would double
-// count (card settlements, cash withdrawals, e-money charges — the
-// underlying purchases are recorded separately). Unlike the
-// living-cost classification above, special expenses stay in: this
-// total is everything that actually left, not a living-cost view.
-// Remittances (仕送り) are out too: up to 2023 the monthly bank
-// transfers to the user's own accounts and spouse were recorded as
-// regular spending under that category, while from 2024 the same
-// transfers arrive as is_transfer rows. Excluding the category keeps
-// the years comparable and matches the money-movement definition.
-// The category-level decisions live in classifySnapshotExpenseType_;
-// this function only adds the amount/transfer gate and the special-
-// expense exception, so the monthly and yearly views share one logic.
+// total: an outflow that is real spending per isExcludedFromCashOut_.
+// This total is everything that actually left, not a living-cost view.
 const isCashOutEntry_ = (item) => {
   if (snapshotAmountValue_(item?.amount) >= 0) {
     return false;
   }
-  if (item?.is_transfer) {
-    return false;
-  }
-  // 「支出」の定義は分類（classifySnapshotExpenseType_）に一本化する。
-  // 特別な支出は分類では除外だが、実支出として含める（唯一の例外）。
-  const category = outsideText_(item?.category);
-  if (category.startsWith('特別な支出')) {
-    return true;
-  }
-  return classifySnapshotExpenseType_(item) !== 'exclude';
+  return !isExcludedFromCashOut_(item);
 };
 
 const CASH_OUT_CACHE_KEY = 'cashOutYearly';
