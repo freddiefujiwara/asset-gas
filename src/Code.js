@@ -355,7 +355,7 @@ export function computeSnapshotAverages_(mfcfEntries, monthKey) {
   const windowMonths = new Set(snapshotMonthWindow_(monthKey));
   const monthly = {};
 
-  dedupeMarketplaceCardPairs_(mfcfEntries).forEach((item) => {
+  dedupeDuplicateImports_(mfcfEntries).forEach((item) => {
     if (item?.is_transfer) {
       return;
     }
@@ -949,21 +949,76 @@ export function getYearlyCashOut_() {
   return rows;
 }
 
-// Rakuten Ichiba orders paid with a Rakuten Card are imported by
-// Money Forward twice: once from my Rakuten (store name + product
-// name) and once from the card (store name only), for the same
-// amount and within a few days of each other. Counting both
-// inflates every spending total (hometown-tax donations were the
-// largest case), so drop the short-named (card) row of each such
-// pair and keep the long-named (marketplace) row, which carries
-// the product detail. The pair window is 31 days so a month-end
-// order whose card row lands in the next month still matches.
-// Pairs match 1:1 — each long row drops at most one short row,
-// the closest in date — and rows whose names are exactly equal
-// are left alone: those are genuine repeat purchases, not double
-// imports.
-export function dedupeMarketplaceCardPairs_(entries) {
+// Double imports: the same payment can reach Money Forward twice,
+// through two linked sources, and counting both inflates every
+// spending total. Two shapes are recognised, neither tied to a
+// particular shop or service:
+//
+// 1. Exact rows that disagree on category. Rows with the same
+//    date, amount and name whose categories differ were classified
+//    independently, which is what a second import path produces;
+//    genuine repeat purchases (same train, same fare, twice in a
+//    day) classify identically and are left alone. Keep one row,
+//    preferring a classified one over an unclassified one.
+// 2. Name-prefix pairs. One source records store name + product
+//    name, the other the store name only, for the same amount and
+//    within a few days of each other. Drop the short-named row and
+//    keep the long-named one, which carries the product detail.
+//    The window is 31 days so a month-end order whose second row
+//    lands in the next month still matches. Pairs match 1:1 —
+//    each long row drops at most one short row, the closest in
+//    date.
+export function dedupeDuplicateImports_(entries) {
   const list = Array.isArray(entries) ? entries : [];
+  return dropPrefixPairDuplicates_(dropExactDuplicateImports_(list));
+}
+
+const dropExactDuplicateImports_ = (list) => {
+  const groups = new Map();
+  list.forEach((item, index) => {
+    const amount = snapshotAmountValue_(item?.amount);
+    if (amount >= 0 || item?.is_transfer) {
+      return;
+    }
+    const name = outsideText_(item?.name);
+    if (name.length < 3) {
+      return;
+    }
+    const date = outsideText_(item?.date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return;
+    }
+    const key = `${date}|${amount}|${name}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+    groups.get(key).push(index);
+  });
+  const dropped = new Set();
+  groups.forEach((indexes) => {
+    if (indexes.length < 2) {
+      return;
+    }
+    const categories = new Set(
+      indexes.map((index) => outsideText_(list[index]?.category)),
+    );
+    if (categories.size < 2) {
+      return;
+    }
+    const keeper =
+      indexes.find(
+        (index) => !outsideText_(list[index]?.category).startsWith('未分類'),
+      ) ?? indexes[0];
+    indexes.forEach((index) => {
+      if (index !== keeper) {
+        dropped.add(index);
+      }
+    });
+  });
+  return list.filter((_, index) => !dropped.has(index));
+};
+
+const dropPrefixPairDuplicates_ = (list) => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const groups = new Map();
   list.forEach((item, index) => {
@@ -1023,7 +1078,7 @@ export function dedupeMarketplaceCardPairs_(entries) {
 // the client can flag partial years.
 export function buildYearlyCashOut_(entries) {
   const byYear = {};
-  dedupeMarketplaceCardPairs_(entries).forEach((item) => {
+  dedupeDuplicateImports_(entries).forEach((item) => {
     if (!isCashOutEntry_(item)) {
       return;
     }
@@ -1053,7 +1108,7 @@ export function buildYearlyCashOut_(entries) {
 // living-cost averages without downloading every mfcf row.
 export function buildMfcfMonthlyLiving_(entries) {
   const byMonth = {};
-  dedupeMarketplaceCardPairs_(entries).forEach((item) => {
+  dedupeDuplicateImports_(entries).forEach((item) => {
     const amount = snapshotAmountValue_(item?.amount);
     if (amount >= 0) {
       return;
