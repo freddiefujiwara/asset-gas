@@ -399,6 +399,17 @@ describe('Monthly snapshots', () => {
       expect(result[0].variable).toBe(400000);
     });
 
+    it('counts byte-identical rows only once, like the client normalization', () => {
+      const row = { date: '2026-11-07', amount: -3000, currency: 'JPY', category: '日用品/日用品', is_transfer: false, name: 'JD MAJICA' };
+      const result = Code.buildCashFlowMonthly_([row, { ...row }, { ...row }]);
+      expect(result).toHaveLength(1);
+      expect(result[0].fixed).toBe(3000);
+      // A genuinely repeated purchase differs in at least one field
+      // the client keeps, and stays counted.
+      const other = Code.buildCashFlowMonthly_([row, { ...row, date: '2026-11-08' }]);
+      expect(other.reduce((sum, month) => sum + month.fixed, 0)).toBe(6000);
+    });
+
     it('skips entries without a usable month', () => {
       const result = Code.buildCashFlowMonthly_([
         { date: '', amount: -100, category: '食費/食料品', is_transfer: false, name: 'x' },

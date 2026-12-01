@@ -1154,7 +1154,30 @@ export function buildMfcfMonthlyLiving_(entries) {
 // per month).
 export function buildCashFlowMonthly_(entries) {
   const byMonth = {};
-  dedupeDuplicateImports_(entries).forEach((item) => {
+  // The client collapses rows that are identical in every field it
+  // keeps (date / amount / currency / name / category / transfer
+  // flag) when it normalizes the payload, and every monthly figure
+  // it has ever shown comes from those collapsed rows. Mirror that
+  // collapse here so the aggregates agree with the client's numbers
+  // instead of counting byte-identical rows (e.g. a triple-recorded
+  // ¥3,000 purchase) multiple times.
+  const seen = new Set();
+  const uniqueEntries = dedupeDuplicateImports_(entries).filter((item) => {
+    const key = [
+      outsideText_(item?.date).trim(),
+      snapshotAmountValue_(item?.amount),
+      outsideText_(item?.currency).trim() || 'JPY',
+      outsideText_(item?.name).trim(),
+      outsideText_(item?.category).trim(),
+      item?.is_transfer ? 1 : 0,
+    ].join('::');
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  uniqueEntries.forEach((item) => {
     if (item?.is_transfer) {
       return;
     }
