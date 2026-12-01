@@ -546,7 +546,34 @@ const installMonthlyTrigger_ = (handler, monthDay) => {
   };
 };
 
+// Only one rebuild runs at a time: the 15-minute poller, the
+// monthly snapshot, the region-weights updater and the manual
+// endpoints can all reach preCacheAll in the same minute, and
+// concurrent rebuilds just multiply the Drive reads. A caller
+// that finds the lock taken gets { status: false, skipped: true }
+// and leaves the warming to the run already in progress.
+function getScriptLock_() {
+  if (typeof LockService === 'undefined' || !LockService.getScriptLock) {
+    return null;
+  }
+  return LockService.getScriptLock();
+}
+
 export function preCacheAll() {
+  const lock = getScriptLock_();
+  if (lock && !lock.tryLock(0)) {
+    return { status: false, skipped: true };
+  }
+  try {
+    return preCacheAllLocked_();
+  } finally {
+    if (lock) {
+      lock.releaseLock();
+    }
+  }
+}
+
+function preCacheAllLocked_() {
   const cache = CacheService.getScriptCache();
 
   // 古い月ごとのキャッシュキーを削除
@@ -586,6 +613,8 @@ export function preCacheAll() {
 
   const payloadKeys = cacheAssembledPayloads_(cache, allData, allXmlEntries, monthlyLiving);
 
+  setScriptProperty_(CACHE_WARMED_AT_PROPERTY, String(Date.now()));
+
   return {
     status: true,
     cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY, ...mfcfKeys, ...payloadKeys],
@@ -604,6 +633,54 @@ export function preCacheAll() {
 const PAYLOAD_CHUNK_CHARS = 30000;
 const PAYLOAD_META_KEY = 'payload:meta';
 const payloadChunkKey_ = (scope, index) => `payload:${scope}:${index}`;
+
+// Last-good copies of the assembled payloads, kept as plain
+// files in the data folder. Script Cache dies of old age after
+// six hours; when a request then finds the cache cold, serving
+// the Drive copy (one file read, seconds) beats rebuilding
+// everything from the source files on the request path
+// (minutes). The copies are refreshed by every preCacheAll, so
+// they are at most one warm-up behind.
+const PAYLOAD_SNAPSHOT_FILE_NAMES_ = {
+  full: 'payload-cache-full.json',
+  recent: 'payload-cache-recent.json',
+};
+
+// Best-effort: the Drive copy is only a fallback, so a write
+// failure must never fail the warm-up itself.
+function writePayloadSnapshot_(scope, json) {
+  try {
+    const fileName = PAYLOAD_SNAPSHOT_FILE_NAMES_[scope];
+    if (!fileName) {
+      return;
+    }
+    const file = findDataFile_(fileName);
+    if (file) {
+      file.setContent(json);
+      return;
+    }
+    DriveApp.getFolderById(dataFolderId_()).createFile(fileName, json, 'application/json');
+  } catch (e) {
+    Logger.log(`writePayloadSnapshot_ failed (${scope}): ${e.message}`);
+  }
+}
+
+function getPayloadSnapshotJson_(scope) {
+  try {
+    const fileName = PAYLOAD_SNAPSHOT_FILE_NAMES_[scope];
+    if (!fileName) {
+      return null;
+    }
+    const file = findDataFile_(fileName);
+    if (!file) {
+      return null;
+    }
+    const json = file.getBlob().getDataAsString('UTF-8');
+    return json && json.startsWith('{') ? json : null;
+  } catch (e) {
+    return null;
+  }
+}
 
 export function splitPayloadChunks_(json) {
   const chunks = [];
@@ -639,6 +716,7 @@ function cacheAssembledPayloads_(cache, allData, allXmlEntries, monthlyLiving) {
   const meta = {};
   ['full', 'recent'].forEach((scope) => {
     const json = JSON.stringify(attachMfcfEntries_(allData, allXmlEntries, scope, monthlyLiving));
+    writePayloadSnapshot_(scope, json);
     const chunks = splitPayloadChunks_(json);
     chunks.forEach((chunk, index) => {
       const key = payloadChunkKey_(scope, index);
@@ -782,6 +860,16 @@ export function doGet(e) {
       return createJsonResponse_(
         JSON.stringify(withShareFlag_(withNoCacheFlag_(cachedData, false), shareSession)),
       );
+    }
+
+    // Both cache layers are cold. Serve the last-good Drive
+    // copy instead of rebuilding from the source files here:
+    // the live build takes minutes, and every concurrent
+    // request would start its own. The 15-minute poller
+    // re-warms the cache in the background.
+    const snapshotJson = getPayloadSnapshotJson_(scope);
+    if (snapshotJson !== null) {
+      return createJsonResponse_(injectResponseFlags_(snapshotJson, shareSession));
     }
 
     return createLiveDataResponse_(shareSession, scope);
@@ -1984,6 +2072,23 @@ function serveWarmCache_(parameter) {
 // a manual fallback.
 
 const WARMED_BATCH_KEY_PROPERTY = 'WARMED_BATCH_KEY';
+const CACHE_WARMED_AT_PROPERTY = 'CACHE_WARMED_AT';
+// Script Cache lives at most six hours (MAX_CACHE_DURATION_SECONDS),
+// so a cache warmed by the morning data refresh dies in the
+// afternoon even though nothing is wrong. Re-warm on age alone
+// well before that, so a user request never meets a cold cache.
+const CACHE_REWARM_AFTER_MS = 5 * 60 * 60 * 1000;
+
+// Pure: is a cache last warmed at `warmedAtMs` old enough at
+// `nowMs` to re-warm even without new data? A cache that was
+// never warmed (no timestamp) is left to the batch decision
+// above and to the manual endpoints.
+export function isCacheStale_(warmedAtMs, nowMs) {
+  if (!Number.isFinite(warmedAtMs) || warmedAtMs <= 0) {
+    return false;
+  }
+  return nowMs - warmedAtMs >= CACHE_REWARM_AFTER_MS;
+}
 // The refresh window the front end reads: this month plus
 // the previous twelve.
 const MFCF_REFRESH_FILE_COUNT = 13;
@@ -2047,6 +2152,10 @@ function setScriptProperty_(key, value) {
  * the retired ping used to trigger — and record the batch
  * so later polls of the same batch stay no-ops. Not ready
  * (or already warmed) is a quiet no-op, never an error.
+ * Independently of the data, a cache whose last warm-up is
+ * older than CACHE_REWARM_AFTER_MS is rebuilt as well:
+ * Script Cache expires after six hours, and the morning
+ * warm-up alone would leave the evening with a cold cache.
  */
 export function warmCacheWhenDataReady() {
   try {
@@ -2064,9 +2173,25 @@ export function warmCacheWhenDataReady() {
       getScriptProperty_(WARMED_BATCH_KEY_PROPERTY),
     );
     if (!decision.shouldWarm) {
+      // The data has not changed, but the cache itself ages
+      // out; re-warm on age alone (the batch stays recorded
+      // as-is, only the warmed-at timestamp moves).
+      const warmedAtMs = Number(getScriptProperty_(CACHE_WARMED_AT_PROPERTY)) || 0;
+      if (!isCacheStale_(warmedAtMs, now.getTime())) {
+        return { warmed: false, batchKey: decision.batchKey };
+      }
+      const staleResult = preCacheAll();
+      if (!staleResult?.status) {
+        return { warmed: false, batchKey: decision.batchKey };
+      }
+      return { warmed: true, batchKey: decision.batchKey, reason: 'stale-cache' };
+    }
+    const result = preCacheAll();
+    if (!result?.status) {
+      // Another run holds the rebuild lock; the batch is not
+      // recorded, so a later poll retries the warm-up.
       return { warmed: false, batchKey: decision.batchKey };
     }
-    preCacheAll();
     setScriptProperty_(WARMED_BATCH_KEY_PROPERTY, decision.batchKey);
     return { warmed: true, batchKey: decision.batchKey };
   } catch (e) {

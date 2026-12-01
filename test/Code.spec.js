@@ -630,6 +630,42 @@ describe('Code.js', () => {
       expect(output.mfcfScope).toBe('recent');
     });
 
+    it('should serve the Drive payload snapshot when both cache layers are cold', () => {
+      const snapshotJson = '{"assetClassRatio":[{"snap":true}],"mfcf":[],"mfcfScope":"recent","mfcfMonthlyLiving":[]}';
+      const snapshotFile = {
+        getName: () => 'payload-cache-recent.json',
+        getBlob: () => ({ getDataAsString: () => snapshotJson }),
+      };
+      const iteratorOf = (files) => {
+        let index = 0;
+        return {
+          hasNext: () => index < files.length,
+          next: () => files[index++],
+        };
+      };
+      global.DriveApp.getFolderById.mockReturnValue({
+        getFilesByName: vi.fn((name) => iteratorOf(name === 'payload-cache-recent.json' ? [snapshotFile] : [])),
+        getFiles: vi.fn(() => iteratorOf([])),
+        getFilesByType: vi.fn(() => iteratorOf([])),
+      });
+
+      Code.doGet({
+        parameter: { scope: 'recent' },
+        headers: { Authorization: 'Bearer <redacted>' },
+      });
+
+      const output = JSON.parse(
+        global.ContentService.createTextOutput.mock.calls.at(-1)[0],
+      );
+      expect(output).toEqual({
+        assetClassRatio: [{ snap: true }],
+        mfcf: [],
+        mfcfScope: 'recent',
+        mfcfMonthlyLiving: [],
+        no_cache: false,
+      });
+    });
+
     it('should bypass cache reads when NO_CACHE is true', () => {
       scriptProperties.NO_CACHE = 'true';
       const cache = global.CacheService.getScriptCache();
@@ -1033,6 +1069,90 @@ describe('Code.js', () => {
       expect(result.cachedKeys).toContain('payload:meta');
       expect(result.cachedKeys).toContain('payload:full:0');
       expect(result.cachedKeys).toContain('payload:recent:0');
+    });
+
+    it('should also persist the assembled payloads as Drive snapshot files', () => {
+      const mockXmlFiles = [
+        {
+          getName: () => 'mfcf.202601.xml',
+          getBlob: () => ({
+            getDataAsString: () => `
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>01/01(木) -¥1,000 TEST1</title>
+      <pubDate>Thu, 01 Jan 2026 00:00:00 +0000</pubDate>
+      <description><![CDATA[ date: 01/01(木) amount: -¥1,000 category: Category1 is_transfer: false ]]></description>
+    </item>
+  </channel>
+</rss>`
+          })
+        }
+      ];
+
+      const createMockFiles = (filesArray) => {
+        let index = 0;
+        return {
+          hasNext: vi.fn(() => index < filesArray.length),
+          next: vi.fn(() => filesArray[index++]),
+        };
+      };
+
+      const createFile = vi.fn();
+      const folderMock = {
+        getFilesByType: vi.fn(() => createMockFiles([])),
+        getFiles: vi.fn(() => createMockFiles(mockXmlFiles)),
+        getFilesByName: vi.fn(() => createMockFiles([])),
+        createFile,
+      };
+      global.DriveApp.getFolderById.mockReturnValue(folderMock);
+
+      const result = Code.preCacheAll();
+
+      expect(result.status).toBe(true);
+      expect(createFile).toHaveBeenCalledWith('payload-cache-full.json', expect.stringContaining('TEST1'), 'application/json');
+      expect(createFile).toHaveBeenCalledWith('payload-cache-recent.json', expect.stringContaining('TEST1'), 'application/json');
+    });
+
+    it('should skip the rebuild when another run holds the script lock', () => {
+      const releaseLock = vi.fn();
+      global.LockService = {
+        getScriptLock: vi.fn(() => ({ tryLock: vi.fn(() => false), releaseLock })),
+      };
+
+      const result = Code.preCacheAll();
+
+      expect(result).toEqual({ status: false, skipped: true });
+      const cache = global.CacheService.getScriptCache();
+      expect(cache.put).not.toHaveBeenCalled();
+      expect(releaseLock).not.toHaveBeenCalled();
+      delete global.LockService;
+    });
+
+    it('should release the script lock after a successful rebuild', () => {
+      const releaseLock = vi.fn();
+      global.LockService = {
+        getScriptLock: vi.fn(() => ({ tryLock: vi.fn(() => true), releaseLock })),
+      };
+      const createMockFiles = (filesArray) => {
+        let index = 0;
+        return {
+          hasNext: vi.fn(() => index < filesArray.length),
+          next: vi.fn(() => filesArray[index++]),
+        };
+      };
+      global.DriveApp.getFolderById.mockReturnValue({
+        getFilesByType: vi.fn(() => createMockFiles([])),
+        getFiles: vi.fn(() => createMockFiles([])),
+        getFilesByName: vi.fn(() => createMockFiles([])),
+        createFile: vi.fn(),
+      });
+
+      const result = Code.preCacheAll();
+
+      expect(result.status).toBe(true);
+      expect(releaseLock).toHaveBeenCalledTimes(1);
+      delete global.LockService;
     });
   });
 
@@ -1857,6 +1977,22 @@ describe('Code.js', () => {
       });
     });
 
+    describe('isCacheStale_', () => {
+      it('treats a cache warmed five or more hours ago as stale', () => {
+        expect(Code.isCacheStale_(NOW_MS - 5 * 60 * 60 * 1000, NOW_MS)).toBe(true);
+        expect(Code.isCacheStale_(NOW_MS - 6 * 60 * 60 * 1000, NOW_MS)).toBe(true);
+      });
+
+      it('treats a recently warmed cache as fresh', () => {
+        expect(Code.isCacheStale_(NOW_MS - 60 * 60 * 1000, NOW_MS)).toBe(false);
+      });
+
+      it('never treats a never-warmed cache as stale', () => {
+        expect(Code.isCacheStale_(0, NOW_MS)).toBe(false);
+        expect(Code.isCacheStale_(Number.NaN, NOW_MS)).toBe(false);
+      });
+    });
+
     describe('warmCacheWhenDataReady', () => {
       let propertyStore;
 
@@ -1927,6 +2063,25 @@ describe('Code.js', () => {
         mockDataFolder(settledFiles());
         Code.warmCacheWhenDataReady();
         vi.clearAllMocks();
+        const result = Code.warmCacheWhenDataReady();
+        expect(result).toEqual({ warmed: false, batchKey: BATCH_KEY });
+        expect(global.CacheService.getScriptCache).not.toHaveBeenCalled();
+      });
+
+      it('re-warms when the cache is stale even though the batch is unchanged', () => {
+        propertyStore.WARMED_BATCH_KEY = BATCH_KEY;
+        propertyStore.CACHE_WARMED_AT = String(NOW_MS - 6 * 60 * 60 * 1000);
+        mockDataFolder(settledFiles());
+        const result = Code.warmCacheWhenDataReady();
+        expect(result).toEqual({ warmed: true, batchKey: BATCH_KEY, reason: 'stale-cache' });
+        expect(propertyStore.CACHE_WARMED_AT).toBe(String(NOW_MS));
+        expect(propertyStore.WARMED_BATCH_KEY).toBe(BATCH_KEY);
+      });
+
+      it('stays a no-op when the batch is unchanged and the cache is still fresh', () => {
+        propertyStore.WARMED_BATCH_KEY = BATCH_KEY;
+        propertyStore.CACHE_WARMED_AT = String(NOW_MS - 60 * 60 * 1000);
+        mockDataFolder(settledFiles());
         const result = Code.warmCacheWhenDataReady();
         expect(result).toEqual({ warmed: false, batchKey: BATCH_KEY });
         expect(global.CacheService.getScriptCache).not.toHaveBeenCalled();
@@ -2232,15 +2387,17 @@ describe('Code.js', () => {
         const result = Code.updateRegionWeights();
         expect(result.updated).toBe(true);
         expect(result.effectiveDate).toBe('2026-10-30');
-        expect(created).toHaveLength(1);
-        expect(created[0].name).toBe('region-weights.csv');
-        expect(created[0].content).toContain('acwi,us,64.63,2026-10-30');
-        expect(created[0].content).toContain('acwi,japan,5.08,2026-10-30');
-        expect(created[0].content).toContain('acwi,emerging,11.19,2026-10-30');
-        expect(created[0].content).toContain('acwi_ex_japan,japan,0,2026-10-30');
-        expect(created[0].content).toContain('acwi_ex_japan,us,68.09,2026-10-30');
-        expect(created[0].content).toContain('acwi_ex_japan,emerging,11.79,2026-10-30');
-        expect(created[0].content).toContain('developed,us,77.19,2026-10-30');
+        // The trailing preCacheAll also persists its payload
+        // snapshots; the CSV write is what this test is about.
+        const csvWrites = created.filter((file) => file.name === 'region-weights.csv');
+        expect(csvWrites).toHaveLength(1);
+        expect(csvWrites[0].content).toContain('acwi,us,64.63,2026-10-30');
+        expect(csvWrites[0].content).toContain('acwi,japan,5.08,2026-10-30');
+        expect(csvWrites[0].content).toContain('acwi,emerging,11.19,2026-10-30');
+        expect(csvWrites[0].content).toContain('acwi_ex_japan,japan,0,2026-10-30');
+        expect(csvWrites[0].content).toContain('acwi_ex_japan,us,68.09,2026-10-30');
+        expect(csvWrites[0].content).toContain('acwi_ex_japan,emerging,11.79,2026-10-30');
+        expect(csvWrites[0].content).toContain('developed,us,77.19,2026-10-30');
       });
 
       it('keeps the current CSV when a factsheet cannot be fetched', () => {
