@@ -341,6 +341,84 @@ describe('Monthly snapshots', () => {
     });
   });
 
+  describe('buildCashFlowMonthly_', () => {
+    it('aggregates totals and per-category sums into the four buckets', () => {
+      const result = Code.buildCashFlowMonthly_([
+        { date: '2026-01-05', amount: 700000, category: '収入/給与', is_transfer: false, name: '給与' },
+        { date: '2026-01-10', amount: -1000, category: '食費/食料品', is_transfer: false, name: 'スーパー' },
+        { date: '2026-01-11', amount: -500, category: '交通費/電車', is_transfer: false, name: '駅' },
+        { date: '2026-01-12', amount: -9999, category: '特別な支出/旅行', is_transfer: false, name: '旅行' },
+        { date: '2026-01-13', amount: -50000, category: '現金・カード/カード引き落とし', is_transfer: false, name: 'カード' },
+        { date: '2026-01-14', amount: -700, category: '食費/食費', is_transfer: true, name: '振替' },
+        { date: '2026-01-15', amount: -280000, category: 'その他/仕送り', is_transfer: false, name: '仕送り' },
+        { date: '2026-01-16', amount: 0, category: '収入/その他入金', is_transfer: false, name: 'ゼロ' },
+        { date: '2025-12-01', amount: -200, category: '日用品', is_transfer: false, name: '店' },
+        { date: '2025-12-02', amount: -300, category: '', is_transfer: false, name: '無分類' },
+      ]);
+      expect(result).toEqual([
+        {
+          month: '2025-12',
+          income: 0,
+          fixed: 0,
+          variable: 500,
+          special: 0,
+          categories: {
+            income: {},
+            fixed: {},
+            variable: { '日用品': 200, '未分類': 300 },
+            special: {},
+          },
+        },
+        {
+          month: '2026-01',
+          income: 700000,
+          fixed: 1000,
+          variable: 500,
+          special: 9999,
+          categories: {
+            income: { '収入/給与': 700000 },
+            fixed: { '食費/食料品': 1000 },
+            variable: { '交通費/電車': 500 },
+            special: { '特別な支出/旅行': 9999 },
+          },
+        },
+      ]);
+    });
+
+    it('returns an empty array for no entries', () => {
+      expect(Code.buildCashFlowMonthly_([])).toEqual([]);
+      expect(Code.buildCashFlowMonthly_(null)).toEqual([]);
+    });
+
+    it('counts a marketplace/card duplicate pair only once', () => {
+      const result = Code.buildCashFlowMonthly_([
+        { date: '2025-01-09', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町' },
+        { date: '2025-01-01', amount: -400000, category: '税・社会保障/その他税・社会保障', is_transfer: false, name: '熊本県菊陽町 【ふるさと納税】カメラ' },
+      ]);
+      expect(result).toHaveLength(1);
+      expect(result[0].variable).toBe(400000);
+    });
+
+    it('counts byte-identical rows only once, like the client normalization', () => {
+      const row = { date: '2026-11-07', amount: -3000, currency: 'JPY', category: '日用品/日用品', is_transfer: false, name: 'JD MAJICA' };
+      const result = Code.buildCashFlowMonthly_([row, { ...row }, { ...row }]);
+      expect(result).toHaveLength(1);
+      expect(result[0].fixed).toBe(3000);
+      // A genuinely repeated purchase differs in at least one field
+      // the client keeps, and stays counted.
+      const other = Code.buildCashFlowMonthly_([row, { ...row, date: '2026-11-08' }]);
+      expect(other.reduce((sum, month) => sum + month.fixed, 0)).toBe(6000);
+    });
+
+    it('skips entries without a usable month', () => {
+      const result = Code.buildCashFlowMonthly_([
+        { date: '', amount: -100, category: '食費/食料品', is_transfer: false, name: 'x' },
+        { amount: -100, category: '食費/食料品', is_transfer: false, name: 'y' },
+      ]);
+      expect(result).toEqual([]);
+    });
+  });
+
   describe('classifySnapshotExpenseType_', () => {
     it('mirrors the client classification rules', () => {
       expect(Code.classifySnapshotExpenseType_({ category: '住宅/ローン返済', is_transfer: false })).toBe('fixed');

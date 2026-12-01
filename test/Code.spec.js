@@ -460,6 +460,7 @@ describe('Code.js', () => {
       details__portfolio_456: [{ other: 'val' }],
       mfcf: [],
       mfcfMonthlyLiving: [],
+      cashFlowMonthly: [],
       mfcfScope: 'full',
       weights: {
         acwi: { japan: 5.08, us: 64.63, developed_other: 19.1, emerging: 11.19, other: 0, effective_date: '2026-10-30' },
@@ -523,6 +524,16 @@ describe('Code.js', () => {
         assetClassRatio: [{ cached: true }],
         mfcf: [{ date: '2024-01-01', amount: 100 }],
         mfcfMonthlyLiving: [],
+        cashFlowMonthly: [
+          {
+            month: '2024-01',
+            income: 100,
+            fixed: 0,
+            variable: 0,
+            special: 0,
+            categories: { income: { '未分類': 100 }, fixed: {}, variable: {}, special: {} },
+          },
+        ],
         mfcfScope: 'full',
         weights: {
           acwi: { japan: 5.08, us: 64.63, developed_other: 19.1, emerging: 11.19, other: 0, effective_date: '2026-10-30' },

@@ -860,6 +860,9 @@ function attachMfcfEntries_(allData, mfcfEntries, scope = 'full', monthlyLiving 
     ...allData,
     mfcf: scope === 'recent' ? filterRecentMfcfEntries_(deduped) : deduped,
     mfcfMonthlyLiving: monthlyLiving ?? buildMfcfMonthlyLiving_(deduped),
+    // 月次タブ用の月別集計はスコープによらず全期間分を渡す（明細そのもの
+    // より桁違いに小さいため、recent でも月の表示と基準が完結する）。
+    cashFlowMonthly: buildCashFlowMonthly_(deduped),
     mfcfScope: scope === 'recent' ? 'recent' : 'full',
     weights: buildRegionWeights_(allData ? allData[REGION_WEIGHTS_KEY] : null),
   };
@@ -1138,6 +1141,89 @@ export function buildMfcfMonthlyLiving_(entries) {
   return Object.keys(byMonth)
     .sort()
     .map((month) => ({ month, byCategory: byMonth[month] }));
+}
+
+// Monthly cash-flow aggregates for the client's monthly tab: totals
+// and per-category (大/中) sums split into the four P/L buckets
+// (income / fixed / variable / special), using the same definitions
+// as the yearly cash-out and the living-cost classification — income
+// is every non-transfer inflow, spending is isCashOutEntry_, split
+// into special first and then fixed / variable. Lets the client
+// render a month and its 12-month baseline without downloading
+// every mfcf row (the full payload is megabytes; this is kilobytes
+// per month).
+export function buildCashFlowMonthly_(entries) {
+  const byMonth = {};
+  // The client collapses rows that are identical in every field it
+  // keeps (date / amount / currency / name / category / transfer
+  // flag) when it normalizes the payload, and every monthly figure
+  // it has ever shown comes from those collapsed rows. Mirror that
+  // collapse here so the aggregates agree with the client's numbers
+  // instead of counting byte-identical rows (e.g. a triple-recorded
+  // ¥3,000 purchase) multiple times.
+  const seen = new Set();
+  const uniqueEntries = dedupeDuplicateImports_(entries).filter((item) => {
+    const key = [
+      outsideText_(item?.date).trim(),
+      snapshotAmountValue_(item?.amount),
+      outsideText_(item?.currency).trim() || 'JPY',
+      outsideText_(item?.name).trim(),
+      outsideText_(item?.category).trim(),
+      item?.is_transfer ? 1 : 0,
+    ].join('::');
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  uniqueEntries.forEach((item) => {
+    if (item?.is_transfer) {
+      return;
+    }
+    const month = outsideText_(item?.date).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return;
+    }
+    const amount = snapshotAmountValue_(item?.amount);
+    const category = outsideText_(item?.category);
+    const parts = category.split('/');
+    const large = parts[0] || '未分類';
+    const small = parts.length > 1 ? parts[1] : '';
+    const label = small ? `${large}/${small}` : large;
+    let bucket = null;
+    let value = 0;
+    if (amount > 0) {
+      bucket = 'income';
+      value = amount;
+    } else if (amount < 0) {
+      if (!isCashOutEntry_(item)) {
+        return;
+      }
+      bucket = category.startsWith('特別な支出')
+        ? 'special'
+        : classifySnapshotExpenseType_(item);
+      value = Math.abs(amount);
+    } else {
+      return;
+    }
+    if (!byMonth[month]) {
+      byMonth[month] = {
+        month,
+        income: 0,
+        fixed: 0,
+        variable: 0,
+        special: 0,
+        categories: { income: {}, fixed: {}, variable: {}, special: {} },
+      };
+    }
+    const row = byMonth[month];
+    row[bucket] += value;
+    row.categories[bucket][label] = (row.categories[bucket][label] || 0) + value;
+  });
+  return Object.keys(byMonth)
+    .sort()
+    .map((month) => byMonth[month]);
 }
 
 /**
