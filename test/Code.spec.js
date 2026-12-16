@@ -1051,7 +1051,7 @@ describe('Code.js', () => {
       const result = Code.preCacheAll();
 
       expect(cache.removeAll).toHaveBeenCalledWith(['mfcf.old']);
-      expect(cache.removeAll).toHaveBeenCalledWith(['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly']);
+      expect(cache.removeAll).toHaveBeenCalledWith(['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'treemap-url:me']);
 
       expect(cache.put).toHaveBeenCalledWith('0', expect.any(String), 21600);
       expect(cache.put).toHaveBeenCalledWith('mfcf', JSON.stringify(['mfcf.202601']), 21600);
