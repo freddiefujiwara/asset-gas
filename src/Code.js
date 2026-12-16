@@ -597,7 +597,7 @@ function preCacheAllLocked_() {
   const monthlyLiving = buildMfcfMonthlyLiving_(allXmlEntries);
   const cashOut = buildYearlyCashOut_(allXmlEntries);
 
-  cache.removeAll(['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY]);
+  cache.removeAll(['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY, TREEMAP_URL_CACHE_KEY]);
   cache.put('0', JSON.stringify(allData), MAX_CACHE_DURATION_SECONDS);
   cache.put('mfcf', JSON.stringify(mfcfKeys), MAX_CACHE_DURATION_SECONDS);
   cache.put(
@@ -785,6 +785,12 @@ export function doGet(e) {
     // cannot use the ID-token auth that guards f=preCacheAll.
     if (action === 'warm_cache') {
       return serveWarmCache_(parameters);
+    }
+
+    // The treemap link for reader-gas has its own token gate
+    // too (service-to-service, no user session).
+    if (action === 'treemap_url') {
+      return serveTreemapUrl_(parameters);
     }
 
     if (action === 'exchange_session') {
@@ -2064,6 +2070,251 @@ function serveWarmCache_(parameter) {
     return createJsonResponse_(JSON.stringify({ ok: false, status: 403, error: 'invalid token' }));
   }
   return createJsonResponse_(JSON.stringify(preCacheAll()));
+}
+
+
+// --- Portfolio treemap link (action=treemap_url) ---
+// GET /exec?action=treemap_url&token=<redacted> returns the
+// portfolio-treemap URL for the owner's own stock holdings,
+// generated exactly as the /asset front end generates it
+// (useBalanceSheetViewModel's stockTreemapUrl: [{symbol,
+// quantity}] JSON, lz-string compressToEncodedURIComponent,
+// '+' replaced by '_'). The consumer is reader-gas, which
+// hands the link to the owner session only; the state-bearing
+// URL therefore never enters a public repository. Like the
+// dashboard RSS, the endpoint sits outside the session /
+// ID-token auth and is gated by its own script property,
+// TREEMAP_LINK_TOKEN, failing closed.
+//
+// Holdings change at most a few times a year, so the
+// generated URL is cached in CacheService for the maximum
+// six hours (MAX_CACHE_DURATION_SECONDS, the same TTL as
+// the aggregated data cache). preCacheAll() drops the
+// cached URL whenever it rebuilds the data cache from
+// fresh Drive files, so a data refresh invalidates it
+// immediately instead of waiting out the TTL.
+const TREEMAP_LINK_TOKEN_PROPERTY = 'TREEMAP_LINK_TOKEN';
+const TREEMAP_URL_CACHE_KEY = 'treemap-url:me';
+const TREEMAP_BASE_URL = 'https://freddiefujiwara.com/portfolio-treemap/';
+
+// Port of the front end's getYahooSymbol
+// (domain/holdings/engine): 4-digit codes are Tokyo
+// listings, 5-digit codes drop the trailing check digit,
+// alphabetic codes pass through, anything else is null.
+export function treemapYahooSymbol_(code) {
+  const sCode = String(code ?? '');
+  if (/^[0-9]{4}$/.test(sCode)) {
+    return `${sCode}.T`;
+  }
+  if (/^[0-9]{5}$/.test(sCode)) {
+    return `${sCode.substring(0, 4)}.T`;
+  }
+  if (/^[A-Z]+$/.test(sCode)) {
+    return sCode;
+  }
+  return null;
+}
+
+// Owner of one holding row, mirroring the front end's
+// rowOwnerId: an explicit Owner/owner field wins, otherwise
+// the account-suffix rules (dashboardDetectAssetOwnerId_).
+const treemapRowOwnerId_ = (row) => {
+  const explicitOwner = row?.Owner ?? row?.owner;
+  if (explicitOwner) {
+    return String(explicitOwner).toLowerCase();
+  }
+  return dashboardDetectAssetOwnerId_(row);
+};
+
+// The [{symbol, quantity}] list behind the treemap link
+// for one owner (the owner's own holdings by default),
+// mirroring stockTreemapUrl's mapping and filtering.
+export function buildTreemapStocks_(rows, ownerId = 'me') {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => row && typeof row === 'object' && treemapRowOwnerId_(row) === ownerId)
+    .map((row) => {
+      const rawCode = String(row['銘柄コード'] || '').trim();
+      const symbol = treemapYahooSymbol_(rawCode) || rawCode;
+      const quantity = dashboardToNumber_(row['保有数'] ?? row['数量']);
+      if (!symbol || quantity <= 0) return null;
+      return { symbol, quantity };
+    })
+    .filter(Boolean);
+}
+
+// The finished treemap URL for the given stock detail rows,
+// or '' when the owner holds no stocks (the front end
+// shows no link then either).
+export function buildTreemapUrl_(rows, ownerId = 'me') {
+  const stocks = buildTreemapStocks_(rows, ownerId);
+  if (!stocks.length) return '';
+  const encoded = treemapCompressToEncodedURIComponent_(JSON.stringify(stocks)).replace(/\+/g, '_');
+  return TREEMAP_BASE_URL + encoded;
+}
+
+// lz-string compressToEncodedURIComponent, ported verbatim
+// from freddiefujiwara/asset src/lib/lzString.js (renamed
+// only), so the generated URL decodes identically.
+const TREEMAP_KEY_STR_URI_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-$";
+
+/**
+ * Compress a string with LZ-style dictionary logic.
+ */
+function treemapCompress_(uncompressed, bitsPerChar, getCharFromInt) {
+  if (uncompressed == null) {
+    return "";
+  }
+
+  let i;
+  const contextDictionary = Object.create(null);
+  const contextDictionaryToCreate = Object.create(null);
+  let contextC = "";
+  let contextWC = "";
+  let contextW = "";
+  let contextEnlargeIn = 2;
+  let contextDictSize = 3;
+  let contextNumBits = 2;
+  const contextData = [];
+  let contextDataVal = 0;
+  let contextDataPosition = 0;
+
+  /**
+   * Write bits into output buffer.
+   */
+  const writeBits = (numBits, val) => {
+    for (let j = 0; j < numBits; j += 1) {
+      contextDataVal = (contextDataVal << 1) | (val & 1);
+      if (contextDataPosition === bitsPerChar - 1) {
+        contextDataPosition = 0;
+        contextData.push(getCharFromInt(contextDataVal));
+        contextDataVal = 0;
+      } else {
+        contextDataPosition += 1;
+      }
+      val >>= 1;
+    }
+  };
+
+  /**
+   * Emit current token from dictionary state.
+   */
+  const produceW = () => {
+    if (Object.prototype.hasOwnProperty.call(contextDictionaryToCreate, contextW)) {
+      if (contextW.charCodeAt(0) < 256) {
+        writeBits(contextNumBits, 0);
+        writeBits(8, contextW.charCodeAt(0));
+      } else {
+        writeBits(contextNumBits, 1);
+        writeBits(16, contextW.charCodeAt(0));
+      }
+      contextEnlargeIn -= 1;
+      if (contextEnlargeIn === 0) {
+        contextEnlargeIn = 2 ** contextNumBits;
+        contextNumBits += 1;
+      }
+      delete contextDictionaryToCreate[contextW];
+    } else {
+      writeBits(contextNumBits, contextDictionary[contextW]);
+    }
+
+    contextEnlargeIn -= 1;
+    if (contextEnlargeIn === 0) {
+      contextEnlargeIn = 2 ** contextNumBits;
+      contextNumBits += 1;
+    }
+  };
+
+  for (i = 0; i < uncompressed.length; i += 1) {
+    contextC = uncompressed.charAt(i);
+    if (!Object.prototype.hasOwnProperty.call(contextDictionary, contextC)) {
+      contextDictionary[contextC] = contextDictSize;
+      contextDictSize += 1;
+      contextDictionaryToCreate[contextC] = true;
+    }
+
+    contextWC = contextW + contextC;
+    if (Object.prototype.hasOwnProperty.call(contextDictionary, contextWC)) {
+      contextW = contextWC;
+    } else {
+      produceW();
+      contextDictionary[contextWC] = contextDictSize;
+      contextDictSize += 1;
+      contextW = contextC;
+    }
+  }
+
+  if (contextW !== "") {
+    produceW();
+  }
+
+  writeBits(contextNumBits, 2);
+
+  while (true) {
+    contextDataVal <<= 1;
+    if (contextDataPosition === bitsPerChar - 1) {
+      contextData.push(getCharFromInt(contextDataVal));
+      break;
+    }
+    contextDataPosition += 1;
+  }
+
+  return contextData.join("");
+}
+
+/**
+ * Compress input and return URI-safe text.
+ */
+function treemapCompressToEncodedURIComponent_(input) {
+  if (input == null) {
+    return "";
+  }
+
+  return treemapCompress_(input, 6, (a) => TREEMAP_KEY_STR_URI_SAFE.charAt(a));
+}
+
+// Serves action=treemap_url (token gate: hasValidToken_).
+// Returns { ok: true, url } with the cached or freshly
+// generated link; url is '' when there are no holdings.
+function serveTreemapUrl_(parameter) {
+  if (!hasValidToken_(parameter, TREEMAP_LINK_TOKEN_PROPERTY)) {
+    return createJsonResponse_(JSON.stringify({ ok: false, status: 403, error: 'invalid token' }));
+  }
+  try {
+    const cached = getCacheValue_(TREEMAP_URL_CACHE_KEY);
+    if (cached && cached.startsWith(TREEMAP_BASE_URL)) {
+      return createJsonResponse_(JSON.stringify({ ok: true, url: cached, cached: true }));
+    }
+    // Same data the JSON API serves: the aggregated cache
+    // when warm, live Drive reads otherwise.
+    let allData = null;
+    const cachedCsvData = getCacheValue_('0');
+    if (cachedCsvData !== null) {
+      try {
+        allData = JSON.parse(cachedCsvData);
+      } catch (e) {
+        allData = null;
+      }
+    }
+    if (!allData || typeof allData !== 'object') {
+      allData = getAllCsvDataInFolder_();
+    }
+    const url = buildTreemapUrl_(allData.details__portfolio_det_eq__t0);
+    if (url) {
+      const cache = getScriptCache_();
+      if (cache && cache.put) {
+        cache.put(TREEMAP_URL_CACHE_KEY, url, MAX_CACHE_DURATION_SECONDS);
+      }
+    }
+    return createJsonResponse_(JSON.stringify({ ok: true, url, cached: false }));
+  } catch (err) {
+    return createJsonResponse_(
+      JSON.stringify({
+        ok: false,
+        status: 502,
+        error: 'treemap url unavailable: ' + (err && err.message ? err.message : String(err)),
+      }),
+    );
+  }
 }
 
 // --- Self-service cache warming (polling) ---
