@@ -947,3 +947,33 @@ index funds into region buckets instead of one opaque
 - Because the aggregated cache stores the raw CSV rows, a
   weights refresh becomes visible after the next cache
   warm-up (`warm_cache`, daily) or cache TTL expiry.
+
+## 21. StatusBoard summary endpoint
+
+- Endpoint: `GET /exec?action=statusboard_summary&token=<redacted>`
+- Returns a read-only headline for the StatusBoard widget:
+  `{ ok: true, netAssets, delta, deltaPercent, asOf }`.
+  `netAssets` is the current net worth (the `breakdown`
+  total minus the `total-liability` figure, the same value
+  the dashboard shows). There is no daily net-assets
+  history in the data, so `delta` is the day-over-day move
+  the stock and fund holdings rows themselves carry (the
+  same aggregation as the dashboard's asset-movement block;
+  cash, pension and liability moves are not included), and
+  `deltaPercent` is that move as a percentage of the
+  previous day's implied net assets (`netAssets - delta`),
+  rounded to two decimals. When no holding row carries a
+  same-day move, `delta` and `deltaPercent` are `null`.
+  `asOf` is the time the summary was computed, as ISO 8601
+  with a `+09:00` offset.
+- The data comes from this project's own data folder only,
+  via the aggregated CSV cache when warm and live Drive
+  reads otherwise (the same source as `action=treemap_url`).
+- It is token-gated by the `STATUSBOARD_TOKEN` script
+  property and fails closed, in the same style as the
+  dashboard RSS gate: while the property is unset, or the
+  token is missing or mismatches, every request returns
+  `{ ok: false }` and nothing else. Session and share
+  tokens are not accepted. The token must be set on each
+  project (staging and production) as a script property;
+  its value is never written to this repository.

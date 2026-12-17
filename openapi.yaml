@@ -40,8 +40,17 @@ paths:
           in: query
           schema:
             type: string
-            enum: [dashboard_rss, warm_cache, exchange_session, revoke_session, issue_share, revoke_share, family_config, income]
+            enum: [dashboard_rss, warm_cache, treemap_url, statusboard_summary, exchange_session, revoke_session, issue_share, revoke_share, family_config, income]
           description: Account/data action to perform
+        - name: token
+          in: query
+          schema:
+            type: string
+          description: >-
+            Dedicated script-property token for the token-gated
+            actions (dashboard_rss, warm_cache, treemap_url,
+            statusboard_summary). Each action has its own token
+            property and fails closed while it is unset.
         - name: id_token
           in: query
           schema:
