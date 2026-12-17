@@ -58,6 +58,7 @@ describe('Code.js', () => {
       get: vi.fn(() => null),
       removeAll: vi.fn(),
       put: vi.fn(),
+      putAll: vi.fn(),
     };
     global.CacheService = {
       getScriptCache: vi.fn(() => mockCache),
@@ -1000,16 +1001,14 @@ describe('Code.js', () => {
 
       expect(global.UrlFetchApp.fetch).toHaveBeenCalled();
       expect(global.CacheService.getScriptCache).toHaveBeenCalled();
-      expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(JSON.stringify({
-        status: true,
-        cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'payload:meta', 'payload:full:0', 'payload:recent:0'],
-      }));
+      const payload = JSON.parse(global.ContentService.createTextOutput.mock.lastCall[0]);
+      expect(payload).toEqual({ status: true, cachedKeys: expect.arrayContaining(['0', 'payload:recent:meta', 'payload:full:meta']) });
     });
   });
 
 
   describe('preCacheAll', () => {
-    it('should clear old keys, put all partitions and master key list', () => {
+    it('publishes complete scopes and part caches in batches', () => {
       const mockXmlFiles = [
         {
           getName: () => 'mfcf.202601.xml',
@@ -1050,25 +1049,137 @@ describe('Code.js', () => {
 
       const result = Code.preCacheAll();
 
-      expect(cache.removeAll).toHaveBeenCalledWith(['mfcf.old']);
-      expect(cache.removeAll).toHaveBeenCalledWith(['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'treemap-url:me']);
-
-      expect(cache.put).toHaveBeenCalledWith('0', expect.any(String), 21600);
-      expect(cache.put).toHaveBeenCalledWith('mfcf', JSON.stringify(['mfcf.202601']), 21600);
-      expect(cache.put).toHaveBeenCalledWith('mfcfMonthlyLiving', expect.any(String), 21600);
-      expect(cache.put).toHaveBeenCalledWith('mfcf.202601', expect.stringContaining('TEST1'), 21600);
-
+      expect(cache.removeAll.mock.calls).toEqual([[['treemap-url:me']]]);
+      expect(cache.putAll).toHaveBeenCalledTimes(3);
+      expect(cache.putAll).toHaveBeenCalledWith(expect.objectContaining({
+        '0': expect.any(String),
+        mfcf: JSON.stringify(['mfcf.202601']),
+        mfcfMonthlyLiving: expect.any(String),
+        'mfcf.202601': expect.stringContaining('TEST1'),
+      }), 21600);
       expect(result.status).toBe(true);
-      expect(result.cachedKeys).toContain('0');
-      expect(result.cachedKeys).toContain('mfcf');
-      expect(result.cachedKeys).toContain('mfcfMonthlyLiving');
-      expect(result.cachedKeys).toContain('mfcf.202601');
-      expect(cache.put).toHaveBeenCalledWith('payload:meta', JSON.stringify({ full: 1, recent: 1 }), 21600);
-      expect(cache.put).toHaveBeenCalledWith('payload:full:0', expect.stringContaining('TEST1'), 21600);
-      expect(cache.put).toHaveBeenCalledWith('payload:recent:0', expect.stringContaining('TEST1'), 21600);
-      expect(result.cachedKeys).toContain('payload:meta');
-      expect(result.cachedKeys).toContain('payload:full:0');
-      expect(result.cachedKeys).toContain('payload:recent:0');
+      for (const scope of ['recent', 'full']) {
+        const key = `payload:${scope}:meta`;
+        const pointer = JSON.parse(cache.put.mock.calls.find(([k]) => k === key)[1]);
+        expect(pointer.count).toBe(1);
+        expect(result.cachedKeys).toContain(key);
+        expect(cache.putAll).toHaveBeenCalledWith({
+          [`payload:${scope}:${pointer.generation}:0`]: expect.stringContaining('TEST1'),
+        }, 21600);
+      }
+    });
+
+    describe('deadline and last-good caches', () => {
+      const start = Date.UTC(2026, 11, 18);
+      const iteratorOf = (files) => {
+        let index = 0;
+        return { hasNext: () => index < files.length, next: () => files[index++] };
+      };
+      const sourceFile = (name, read) => ({ getName: () => name, getBlob: () => ({ getDataAsString: read }) });
+      let cache;
+      let values;
+      let setProperty;
+      let snapshots;
+      let releaseLock;
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(start);
+        values = {
+          '0': '{"lastGood":true}',
+          'payload:meta': '{"recent":1,"full":1}',
+          'payload:recent:0': '{"lastGood":true,"mfcfScope":"recent"}',
+          'payload:full:0': '{"lastGood":true,"mfcfScope":"full"}',
+        };
+        cache = global.CacheService.getScriptCache();
+        cache.get.mockImplementation((key) => values[key] ?? null);
+        cache.put.mockImplementation((key, value) => { values[key] = value; });
+        cache.putAll.mockImplementation((newValues) => Object.assign(values, newValues));
+        setProperty = vi.fn();
+        global.PropertiesService.getScriptProperties.mockReturnValue({
+          getProperty: (key) => scriptProperties[key] ?? '', setProperty,
+        });
+        snapshots = { recent: vi.fn(), full: vi.fn() };
+        releaseLock = vi.fn();
+        global.LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock }) };
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+        delete global.LockService;
+      });
+
+      const mockFolder = (files) => {
+        global.DriveApp.getFolderById.mockReturnValue({
+          getFiles: () => iteratorOf(files),
+          getFilesByName: (name) => {
+            const match = name.match(/^payload-cache-(recent|full)\.json$/);
+            return iteratorOf(match ? [{ setContent: snapshots[match[1]] }] : []);
+          },
+        });
+      };
+      const responseFor = (scope) => {
+        Code.doGet({ parameter: { scope }, headers: { Authorization: 'Bearer token-value' } });
+        return JSON.parse(global.ContentService.createTextOutput.mock.lastCall[0]);
+      };
+
+      it('stops an incomplete source read before publishing and preserves last-good data', () => {
+        const secondXml = vi.fn(() => '<rss />');
+        mockFolder([
+          sourceFile('total.csv', () => 'balance\n14'),
+          sourceFile('mfcf.202611.xml', secondXml),
+          sourceFile('mfcf.202612.xml', () => {
+            vi.setSystemTime(start + 300000);
+            return '<rss />';
+          }),
+        ]);
+        expect(Code.preCacheAll()).toEqual({ status: false, deferred: true, cachedKeys: [] });
+        expect(secondXml).not.toHaveBeenCalled();
+        expect(cache.putAll).not.toHaveBeenCalled();
+        expect(cache.removeAll).not.toHaveBeenCalled();
+        expect(snapshots.recent).not.toHaveBeenCalled();
+        expect(snapshots.full).not.toHaveBeenCalled();
+        expect(setProperty).not.toHaveBeenCalled();
+        expect(releaseLock).toHaveBeenCalledTimes(1);
+        expect(responseFor('recent').lastGood).toBe(true);
+      });
+
+      it('keeps a finished recent scope when the five-minute budget expires before full', () => {
+        mockFolder([sourceFile('total.csv', () => 'balance\n14')]);
+        snapshots.recent.mockImplementation(() => vi.setSystemTime(start + 300000));
+        const result = Code.preCacheAll();
+        expect(result).toMatchObject({ status: false, deferred: true });
+        expect(result.cachedKeys).toContain('payload:recent:meta');
+        expect(result.cachedKeys).not.toContain('payload:full:meta');
+        expect(snapshots.recent).toHaveBeenCalledWith(expect.stringContaining('"balance":"14"'));
+        expect(snapshots.full).not.toHaveBeenCalled();
+        expect(responseFor('recent').total).toEqual([{ balance: '14' }]);
+        expect(responseFor('full').lastGood).toBe(true);
+        expect(setProperty).not.toHaveBeenCalled();
+      });
+
+      it('does not switch the pointer if chunk writes consume the publish reserve', () => {
+        mockFolder([sourceFile('total.csv', () => 'balance\n14')]);
+        cache.putAll.mockImplementation((newValues) => {
+          Object.assign(values, newValues);
+          vi.setSystemTime(start + 330000);
+        });
+        expect(Code.preCacheAll()).toEqual({ status: false, deferred: true, cachedKeys: [] });
+        expect(cache.put).not.toHaveBeenCalled();
+        expect(snapshots.recent).not.toHaveBeenCalled();
+        expect(responseFor('recent').lastGood).toBe(true);
+        expect(setProperty).not.toHaveBeenCalled();
+      });
+
+      it('does not publish an empty substitute when a source XML file fails to parse', () => {
+        mockFolder([sourceFile('mfcf.202612.xml', () => '<broken>')]);
+        global.XmlService.parse.mockImplementationOnce(() => { throw new Error('invalid XML'); });
+        expect(() => Code.preCacheAll()).toThrow('invalid XML');
+        expect(cache.putAll).not.toHaveBeenCalled();
+        expect(snapshots.recent).not.toHaveBeenCalled();
+        expect(responseFor('full').lastGood).toBe(true);
+        expect(releaseLock).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('should also persist the assembled payloads as Drive snapshot files', () => {
@@ -1889,7 +2000,7 @@ describe('Code.js', () => {
       Code.doGet({ parameter: { action: 'warm_cache', token: 'expected-token' } });
       expect(global.CacheService.getScriptCache).toHaveBeenCalled();
       const payload = JSON.parse(global.ContentService.createTextOutput.mock.calls.at(-1)[0]);
-      expect(payload).toEqual({ status: true, cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', 'cashOutYearly', 'payload:meta', 'payload:full:0', 'payload:recent:0'] });
+      expect(payload).toEqual({ status: true, cachedKeys: expect.arrayContaining(['0', 'mfcf', 'cashOutYearly', 'payload:recent:meta', 'payload:full:meta']) });
     });
   });
 

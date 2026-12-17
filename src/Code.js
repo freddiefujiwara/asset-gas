@@ -559,67 +559,90 @@ function getScriptLock_() {
   return LockService.getScriptLock();
 }
 
+// Like blog-gas, stop starting work at five minutes. Leave a short
+// window to publish finished results and a reserve for in-flight GAS calls.
+const PRE_CACHE_WORK_MS = 300000;
+const PRE_CACHE_PUBLISH_MS = 330000;
+class PreCacheDeadline_ extends Error {}
+
 export function preCacheAll() {
+  const start = Date.now();
   const lock = getScriptLock_();
   if (lock && !lock.tryLock(0)) {
     return { status: false, skipped: true };
   }
-  try {
-    return preCacheAllLocked_();
-  } finally {
-    if (lock) {
-      lock.releaseLock();
-    }
-  }
-}
-
-function preCacheAllLocked_() {
-  const cache = CacheService.getScriptCache();
-
-  // 古い月ごとのキャッシュキーを削除
-  const oldMfcfKeysRaw = cache.get('mfcf');
-  if (oldMfcfKeysRaw) {
-    try {
-      const oldKeys = JSON.parse(oldMfcfKeysRaw);
-      if (Array.isArray(oldKeys)) {
-        cache.removeAll(oldKeys);
-      }
-    } catch (e) {
-      // パース失敗は無視
-    }
-  }
-
-  const allEntries = getAllCsvDataEntries_();
-  const allData = entriesToObject_(allEntries);
-  const xmlDataByMonth = getAllXmlDataEntriesByMonth_();
-  const mfcfKeys = xmlDataByMonth.map((item) => item.key);
-  const allXmlEntries = xmlDataByMonth.flatMap((item) => item.entries);
-  const monthlyLiving = buildMfcfMonthlyLiving_(allXmlEntries);
-  const cashOut = buildYearlyCashOut_(allXmlEntries);
-
-  cache.removeAll(['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY, TREEMAP_URL_CACHE_KEY]);
-  cache.put('0', JSON.stringify(allData), MAX_CACHE_DURATION_SECONDS);
-  cache.put('mfcf', JSON.stringify(mfcfKeys), MAX_CACHE_DURATION_SECONDS);
-  cache.put(
-    'mfcfMonthlyLiving',
-    JSON.stringify(monthlyLiving),
-    MAX_CACHE_DURATION_SECONDS,
-  );
-  cache.put(CASH_OUT_CACHE_KEY, JSON.stringify(cashOut), MAX_CACHE_DURATION_SECONDS);
-
-  xmlDataByMonth.forEach((item) => {
-    cache.put(item.key, JSON.stringify(item.entries), MAX_CACHE_DURATION_SECONDS);
-  });
-
-  const payloadKeys = cacheAssembledPayloads_(cache, allData, allXmlEntries, monthlyLiving);
-
-  setScriptProperty_(CACHE_WARMED_AT_PROPERTY, String(Date.now()));
-
-  return {
-    status: true,
-    cachedKeys: ['0', 'mfcf', 'mfcfMonthlyLiving', CASH_OUT_CACHE_KEY, ...mfcfKeys, ...payloadKeys],
+  const cachedKeys = [];
+  const checkTime = (limit) => {
+    if (Date.now() - start >= limit) throw new PreCacheDeadline_();
   };
+  const checkWork = () => checkTime(PRE_CACHE_WORK_MS);
+  const checkPublish = () => checkTime(PRE_CACHE_PUBLISH_MS);
+  let stage = 'CSV';
+  try {
+    checkWork();
+    const allData = entriesToObject_(getAllCsvDataEntries_(checkWork));
+    checkWork();
+    stage = 'XML';
+    const xmlDataByMonth = getAllXmlDataEntriesByMonth_(checkWork);
+    const mfcfKeys = xmlDataByMonth.map((item) => item.key);
+    const allXmlEntries = xmlDataByMonth.flatMap((item) => item.entries);
+    checkWork();
+    stage = 'aggregation';
+    const monthlyLiving = buildMfcfMonthlyLiving_(allXmlEntries);
+    checkWork();
+    const fullPayload = attachMfcfEntries_(allData, allXmlEntries, 'full', monthlyLiving);
+    const cache = CacheService.getScriptCache();
+
+    // The two scopes are independent publication units. Both need all
+    // source files: even recent includes the full monthly totals.
+    for (const scope of ['recent', 'full']) {
+      stage = scope;
+      if (scope === 'recent') checkPublish();
+      else checkWork();
+      const payload = scope === 'recent'
+        ? { ...fullPayload, mfcf: filterRecentMfcfEntries_(fullPayload.mfcf), mfcfScope: 'recent' }
+        : fullPayload;
+      const json = JSON.stringify(payload);
+      cacheAssembledPayload_(cache, scope, String(start), json, checkPublish, cachedKeys);
+    }
+
+    stage = 'part caches';
+    checkWork();
+    const cashOut = buildYearlyCashOut_(allXmlEntries);
+    const parts = {
+      '0': JSON.stringify(allData),
+      mfcf: JSON.stringify(mfcfKeys),
+      mfcfMonthlyLiving: JSON.stringify(monthlyLiving),
+      ...Object.fromEntries(xmlDataByMonth.map(({ key, entries }) => [key, JSON.stringify(entries)])),
+    };
+    // Oversize values can't be written to Script Cache. Don't publish a
+    // part set with holes; the assembled JSON and Drive copies still work.
+    const writableParts = Object.values(parts).every(fitsScriptCache_) ? parts : {};
+    writableParts[CASH_OUT_CACHE_KEY] = JSON.stringify(cashOut);
+    if (!fitsScriptCache_(writableParts[CASH_OUT_CACHE_KEY])) delete writableParts[CASH_OUT_CACHE_KEY];
+    checkPublish();
+    if (Object.keys(writableParts).length) {
+      cache.putAll(writableParts, MAX_CACHE_DURATION_SECONDS);
+      cachedKeys.push(...Object.keys(writableParts));
+    }
+    checkPublish();
+    cache.removeAll([TREEMAP_URL_CACHE_KEY]);
+    checkPublish();
+    setScriptProperty_(CACHE_WARMED_AT_PROPERTY, String(Date.now()));
+    return { status: true, cachedKeys };
+  } catch (e) {
+    if (!(e instanceof PreCacheDeadline_)) throw e;
+    Logger.log(`preCacheAll deferred at ${stage}; elapsed=${Date.now() - start}ms; cache keys written=${cachedKeys.length}`);
+    // Don't mark the cache or poller's source batch warm. The next run
+    // retries; anything not fully assembled keeps its last-good value.
+    return { status: false, deferred: true, cachedKeys };
+  } finally {
+    if (lock) lock.releaseLock();
+  }
 }
+
+const fitsScriptCache_ = (value) => value.length <= 30000
+  || encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 100000;
 
 // --- Assembled payload cache ---
 // On top of the per-part caches above, the two response bodies
@@ -632,7 +655,9 @@ function preCacheAllLocked_() {
 // under the 100KB cap.
 const PAYLOAD_CHUNK_CHARS = 30000;
 const PAYLOAD_META_KEY = 'payload:meta';
-const payloadChunkKey_ = (scope, index) => `payload:${scope}:${index}`;
+const payloadScopeMetaKey_ = (scope) => `payload:${scope}:meta`;
+const payloadChunkKey_ = (scope, index, generation) => generation
+  ? `payload:${scope}:${generation}:${index}` : `payload:${scope}:${index}`;
 
 // Last-good copies of the assembled payloads, kept as plain
 // files in the data folder. Script Cache dies of old age after
@@ -648,19 +673,21 @@ const PAYLOAD_SNAPSHOT_FILE_NAMES_ = {
 
 // Best-effort: the Drive copy is only a fallback, so a write
 // failure must never fail the warm-up itself.
-function writePayloadSnapshot_(scope, json) {
+function writePayloadSnapshot_(scope, json, checkPublish) {
   try {
     const fileName = PAYLOAD_SNAPSHOT_FILE_NAMES_[scope];
     if (!fileName) {
       return;
     }
     const file = findDataFile_(fileName);
+    checkPublish();
     if (file) {
       file.setContent(json);
       return;
     }
     DriveApp.getFolderById(dataFolderId_()).createFile(fileName, json, 'application/json');
   } catch (e) {
+    if (e instanceof PreCacheDeadline_) throw e;
     Logger.log(`writePayloadSnapshot_ failed (${scope}): ${e.message}`);
   }
 }
@@ -690,61 +717,37 @@ export function splitPayloadChunks_(json) {
   return chunks.length > 0 ? chunks : [''];
 }
 
-function cacheAssembledPayloads_(cache, allData, allXmlEntries, monthlyLiving) {
-  // Drop the previous chunks first so a shrinking payload cannot
-  // leave stale tail chunks behind.
-  const oldMetaRaw = cache.get(PAYLOAD_META_KEY);
-  if (oldMetaRaw) {
-    try {
-      const oldMeta = JSON.parse(oldMetaRaw);
-      const oldKeys = [];
-      ['full', 'recent'].forEach((scope) => {
-        const count = Number(oldMeta?.[scope]) || 0;
-        for (let index = 0; index < count; index += 1) {
-          oldKeys.push(payloadChunkKey_(scope, index));
-        }
-      });
-      if (oldKeys.length > 0) {
-        cache.removeAll(oldKeys);
-      }
-    } catch (e) {
-      // パース失敗は無視
-    }
-  }
-
-  const writtenKeys = [PAYLOAD_META_KEY];
-  const meta = {};
-  ['full', 'recent'].forEach((scope) => {
-    const json = JSON.stringify(attachMfcfEntries_(allData, allXmlEntries, scope, monthlyLiving));
-    writePayloadSnapshot_(scope, json);
-    const chunks = splitPayloadChunks_(json);
-    chunks.forEach((chunk, index) => {
-      const key = payloadChunkKey_(scope, index);
-      cache.put(key, chunk, MAX_CACHE_DURATION_SECONDS);
-      writtenKeys.push(key);
-    });
-    meta[scope] = chunks.length;
-  });
-  cache.put(PAYLOAD_META_KEY, JSON.stringify(meta), MAX_CACHE_DURATION_SECONDS);
-  return writtenKeys;
+function cacheAssembledPayload_(cache, scope, generation, json, checkPublish, writtenKeys) {
+  const chunks = splitPayloadChunks_(json);
+  const values = Object.fromEntries(chunks.map((chunk, index) => [payloadChunkKey_(scope, index, generation), chunk]));
+  checkPublish();
+  // Write new chunks under a separate generation before switching this
+  // scope's pointer. A stopped write cannot mix old and new chunks.
+  cache.putAll(values, MAX_CACHE_DURATION_SECONDS);
+  checkPublish();
+  const metaKey = payloadScopeMetaKey_(scope);
+  cache.put(metaKey, JSON.stringify({ count: chunks.length, generation }), MAX_CACHE_DURATION_SECONDS);
+  writtenKeys.push(metaKey, ...Object.keys(values));
+  checkPublish();
+  writePayloadSnapshot_(scope, json, checkPublish);
 }
 
 // The assembled response JSON for the scope, or null when the
 // payload cache is incomplete (caller falls back to the parts).
 function getAssembledPayloadJson_(scope) {
-  const metaRaw = getCacheValue_(PAYLOAD_META_KEY);
-  if (metaRaw === null) {
-    return null;
-  }
   try {
-    const meta = JSON.parse(metaRaw);
-    const count = Number(meta?.[scope]) || 0;
+    const scoped = getCacheValue_(payloadScopeMetaKey_(scope));
+    const meta = scoped === null ? null : JSON.parse(scoped);
+    // Allow the cache produced by the previous deployment to expire
+    // naturally; existing cached responses work immediately after deploy.
+    const legacy = meta ? null : JSON.parse(getCacheValue_(PAYLOAD_META_KEY));
+    const count = Number(meta?.count ?? legacy?.[scope]) || 0;
     if (count <= 0) {
       return null;
     }
     let json = '';
     for (let index = 0; index < count; index += 1) {
-      const chunk = getCacheValue_(payloadChunkKey_(scope, index));
+      const chunk = getCacheValue_(payloadChunkKey_(scope, index, meta?.generation));
       if (chunk === null) {
         return null;
       }
@@ -1407,7 +1410,7 @@ function getAllCsvDataInFolder_() {
   return entriesToObject_(allEntries);
 }
 
-function getAllCsvDataEntries_() {
+function getAllCsvDataEntries_(checkDeadline) {
   logDebug_(`CSV scan start. folderId=${dataFolderId_()}`);
   const files = DriveApp.getFolderById(dataFolderId_()).getFiles();
   const entries = [];
@@ -1415,7 +1418,10 @@ function getAllCsvDataEntries_() {
   let csvFileCount = 0;
   let skippedNonCsvCount = 0;
 
-  while (files.hasNext()) {
+  while (true) {
+    checkDeadline?.();
+    if (!files.hasNext()) break;
+    checkDeadline?.();
     const file = files.next();
     scannedCount += 1;
     const fileName = file.getName();
@@ -1426,7 +1432,9 @@ function getAllCsvDataEntries_() {
 
     csvFileCount += 1;
     const typeName = fileName.replace(/\.csv$/i, '');
+    checkDeadline?.();
     const csvContent = file.getBlob().getDataAsString('UTF-8');
+    checkDeadline?.();
     const parsedRows = parseCsv_(csvContent);
     logDebug_(`CSV read. file=${fileName} type=${typeName} bytes=${csvContent.length} rows=${parsedRows.length}`);
     entries.push({
@@ -1450,7 +1458,7 @@ function entriesToObject_(entries) {
 /**
  * mfcf.YYYYMM.xmlファイルを読み込み、月ごとのキーとデータのリストを返す
  */
-function getAllXmlDataEntriesByMonth_() {
+function getAllXmlDataEntriesByMonth_(checkDeadline) {
   const folder = DriveApp.getFolderById(dataFolderId_());
   const files = folder.getFiles();
   const xmlFiles = [];
@@ -1459,7 +1467,10 @@ function getAllXmlDataEntriesByMonth_() {
   let skippedCount = 0;
   logDebug_(`XML scan start. folderId=${dataFolderId_()}`);
 
-  while (files.hasNext()) {
+  while (true) {
+    checkDeadline?.();
+    if (!files.hasNext()) break;
+    checkDeadline?.();
     const file = files.next();
     scannedCount += 1;
     const fileName = file.getName();
@@ -1481,15 +1492,18 @@ function getAllXmlDataEntriesByMonth_() {
   xmlFiles.sort((a, b) => parseInt(b.yyyymm, 10) - parseInt(a.yyyymm, 10));
 
   return xmlFiles.map((item) => {
+    checkDeadline?.();
     try {
       const xmlContent = item.file.getBlob().getDataAsString('UTF-8');
-      const entries = parseMfcfXml_(xmlContent, item.yyyymm);
+      checkDeadline?.();
+      const entries = parseMfcfXml_(xmlContent, item.yyyymm, Boolean(checkDeadline));
       logDebug_(`XML parsed. key=mfcf.${item.yyyymm} bytes=${xmlContent.length} entries=${entries.length}`);
       return {
         key: `mfcf.${item.yyyymm}`,
         entries,
       };
     } catch (e) {
+      if (checkDeadline) throw e;
       Logger.log(`Failed to process file mfcf.${item.yyyymm}.xml: ${e.message}`);
       return {
         key: `mfcf.${item.yyyymm}`,
@@ -1512,12 +1526,13 @@ export function getAllXmlDataEntries_() {
 /**
  * XML(RSS 2.0)をパースしてオブジェクトの配列に変換する
  */
-function parseMfcfXml_(xmlContent, defaultYear) {
+function parseMfcfXml_(xmlContent, defaultYear, strict = false) {
   logDebug_(`XML parse start. defaultYear=${defaultYear} bytes=${String(xmlContent || '').length}`);
   const document = XmlService.parse(xmlContent);
   const root = document.getRootElement();
   const channel = root.getChild('channel');
   if (!channel) {
+    if (strict) throw new Error('RSS channel missing');
     logDebug_('XML parse no channel. returning empty entries.');
     return [];
   }
@@ -2451,8 +2466,8 @@ export function warmCacheWhenDataReady() {
     }
     const result = preCacheAll();
     if (!result?.status) {
-      // Another run holds the rebuild lock; the batch is not
-      // recorded, so a later poll retries the warm-up.
+      // The lock was busy or work was deferred. Leave the batch
+      // unrecorded so a later poll retries the warm-up.
       return { warmed: false, batchKey: decision.batchKey };
     }
     setScriptProperty_(WARMED_BATCH_KEY_PROPERTY, decision.batchKey);
