@@ -342,25 +342,13 @@ TTL:
 
 ### 4.5.1 Pre-cache behavior (`preCacheAll`)
 
-1. Read old `mfcf` key, parse as list, try deleting old month keys.
-2. Build fresh CSV map and XML-by-month arrays from live Drive.
-3. Remove top-level keys `0` and `mfcf`.
-4. Write fresh `0`, `mfcf`, and each month key.
-5. Return cached key list.
+- The rebuild stops starting new work after 300 seconds. It can publish an already prepared result until 330 seconds, with the rest reserved for in-flight calls and cleanup.
+- Both response scopes require a complete CSV and XML read, including the inputs for historical totals. Publish recent first, then full, as independently complete JSON responses. Each scope switches to new cache chunks only after they have been written and keeps a Drive copy for cold-cache requests.
+- Publish the complete part caches in a batch when they fit Script Cache limits. An interrupted source scan never replaces existing data with partial results. If work is deferred, `preCacheAll` returns `{ status: false, deferred: true, cachedKeys: [...] }`, leaves the warm timestamp unchanged, and lets the next eligible run retry.
 
 ### 4.5.2 Read path cache behavior
 
-On default request:
-
-1. Read `0` and `mfcf`.
-2. If both exist, parse JSON.
-3. Iterate all month keys from `mfcf`, reading each month cache.
-4. If every month key exists and parses:
-   - concatenate month arrays into one `mfcf` array
-   - return merged cached response with `no_cache: false`.
-5. If any miss/parse error occurs:
-   - ignore cache and rebuild live from Drive with `no_cache: true`.
-6. If `NO_CACHE=true`, skip cache reads and always rebuild live with `no_cache: true`.
+The default path tries assembled cache, then the part caches, then the last-good Drive copy. Only if all are unavailable does it read the live source files. `NO_CACHE=true` bypasses the caches and reads the live files directly.
 
 ---
 
