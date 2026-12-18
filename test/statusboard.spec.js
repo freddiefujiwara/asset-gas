@@ -6,8 +6,10 @@ import { DUMMY_FAMILY_CONFIG_JSON } from './dummyFamilyConfig.js';
 // holdings, balances or timestamps.
 // Total assets 10,000,000 - liabilities 1,000,000
 // = net assets 9,000,000. The same-day moves sum to
-// 30,000 - 10,000 = 20,000, which is 0.22% of the
-// previous day's implied 8,980,000.
+// 30,000 - 10,000 = 20,000. Like the /asset 前日比合計
+// rate, deltaPercent divides by the previous day's
+// risk-asset valuation total: (3,000,000 + 2,000,000)
+// - 20,000 = 4,980,000, so 0.4%.
 const DUMMY_DATA = {
   breakdown: [
     { category: '預金・現金', amount_yen: '4000000' },
@@ -66,9 +68,28 @@ describe('statusboard summary', () => {
       ok: true,
       netAssets: 9000000,
       delta: 20000,
-      deltaPercent: 0.22,
+      deltaPercent: 0.4,
       asOf: '2026-01-02T03:04:05+09:00',
     });
+  });
+
+  it('includes pensions and crypto in the deltaPercent denominator only', () => {
+    const summary = Code.buildStatusboardSummary_(
+      {
+        ...DUMMY_DATA,
+        details__portfolio_det_pns__t0: [
+          { '銘柄名': 'ダミー年金', '評価額': '1000000' },
+        ],
+        details__portfolio_det_crpt__t0: [
+          { '種類・名称': 'ダミー暗号資産残高', '残高': '500000' },
+        ],
+      },
+      Date.parse('2026-01-02T03:04:05+09:00'),
+    );
+    // delta stays the stock/fund move; the denominator is
+    // (5,000,000 + 1,000,000 + 500,000) - 20,000 = 6,480,000.
+    expect(summary.delta).toBe(20000);
+    expect(summary.deltaPercent).toBe(0.31);
   });
 
   it('reports a null delta when no row carries a same-day move', () => {
@@ -129,7 +150,7 @@ describe('statusboard summary', () => {
     expect(payload.ok).toBe(true);
     expect(payload.netAssets).toBe(9000000);
     expect(payload.delta).toBe(20000);
-    expect(payload.deltaPercent).toBe(0.22);
+    expect(payload.deltaPercent).toBe(0.4);
     expect(payload.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/);
   });
 

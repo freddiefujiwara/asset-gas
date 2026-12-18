@@ -2349,8 +2349,11 @@ function serveTreemapUrl_(parameter) {
 // themselves carry (the stock and fund rows' same-day move
 // columns, aggregated by dashboardBuildAssetDailyChange_;
 // cash, pension and liability moves are not included), and
-// deltaPercent is that move against the previous day's
-// implied net assets (netAssets - delta). When no holding
+// deltaPercent uses the same definition as the /asset
+// balance sheet's 前日比合計 rate: the move divided by the
+// previous day's risk-asset valuation total (the current
+// stocks + funds + pensions valuation plus crypto balances,
+// minus the move). When no holding
 // row carries a same-day move, delta and deltaPercent are
 // null rather than a fabricated zero. asOf is the time the
 // summary was computed, in Asia/Tokyo.
@@ -2383,9 +2386,17 @@ export function buildStatusboardSummary_(allData, nowMs = Date.now()) {
   const netAssets = Math.round(portfolio.totals.netWorthYen);
   const daily = dashboardBuildAssetDailyChange_(portfolio.holdings);
   const delta = daily.hasData ? Math.round(daily.totalDailyChangeYen) : null;
+  // Same denominator as the /asset 前日比合計 rate
+  // (useBalanceSheetViewModel.dailyMoveRatePct):
+  // risk-asset valuation total (stocks + funds + pensions
+  // at 評価額/現在価値, plus crypto 残高) minus the move.
+  const cryptoYen = dashboardAsArray_(
+    allData.details__portfolio_det_crpt__t0,
+  ).reduce((sum, row) => sum + dashboardToNumber_(row?.['残高']), 0);
+  const riskAssetsYen = dashboardRiskAssetsTotalYen_(portfolio.holdings) + cryptoYen;
   const deltaPercentRaw = delta === null
     ? null
-    : dashboardDiffRatePct_(delta, netAssets - delta);
+    : dashboardDiffRatePct_(delta, riskAssetsYen - delta);
   return {
     ok: true,
     netAssets,
