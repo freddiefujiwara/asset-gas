@@ -796,12 +796,6 @@ export function doGet(e) {
       return serveTreemapUrl_(parameters);
     }
 
-    // The StatusBoard widget summary has its own token gate
-    // too (service-to-service, no user session).
-    if (action === 'statusboard_summary') {
-      return serveStatusboardSummary_(parameters);
-    }
-
     if (action === 'exchange_session') {
       verifyGoogleIdTokenOrThrow_(extractIdToken_(e));
       return createJsonResponse_(JSON.stringify(issueOwnerSession_()));
@@ -2338,103 +2332,9 @@ function serveTreemapUrl_(parameter) {
   }
 }
 
-// --- StatusBoard summary (action=statusboard_summary) ---
-// GET /exec?action=statusboard_summary&token=<redacted>
-// returns a read-only headline for the StatusBoard widget:
-// { ok: true, netAssets, delta, deltaPercent, asOf }.
-// netAssets is the current net worth (the breakdown total
-// minus total liabilities, the same figure the dashboard
-// shows). There is no daily net-assets history in the data,
-// so delta is the day-over-day move the holdings rows
-// themselves carry (the stock and fund rows' same-day move
-// columns, aggregated by dashboardBuildAssetDailyChange_;
-// cash, pension and liability moves are not included), and
-// deltaPercent uses the same definition as the /asset
-// balance sheet's 前日比合計 rate: the move divided by the
-// previous day's risk-asset valuation total (the current
-// stocks + funds + pensions valuation plus crypto balances,
-// minus the move). When no holding
-// row carries a same-day move, delta and deltaPercent are
-// null rather than a fabricated zero. asOf is the time the
-// summary was computed, in Asia/Tokyo.
-// Like the treemap link, the endpoint sits outside the
-// session / ID-token auth and is gated by its own script
-// property, STATUSBOARD_TOKEN, failing closed. Session and
-// share tokens are not accepted here, and every failure
-// (unset property, missing or mismatched token, no data)
-// returns { ok: false } and nothing else.
-const STATUSBOARD_TOKEN_PROPERTY = 'STATUSBOARD_TOKEN';
-
-// ISO 8601 with a +09:00 offset for an epoch-ms instant.
-const statusboardAsOf_ = (nowMs) => {
-  const jst = new Date(nowMs + DASHBOARD_RSS_JST_OFFSET_MS);
-  const pad = (value) => String(value).padStart(2, '0');
-  return (
-    jst.getUTCFullYear() + '-' + pad(jst.getUTCMonth() + 1) + '-' + pad(jst.getUTCDate())
-    + 'T' + pad(jst.getUTCHours()) + ':' + pad(jst.getUTCMinutes()) + ':' + pad(jst.getUTCSeconds())
-    + '+09:00'
-  );
-};
-
-// Builds the summary object from the CSV data the JSON API
-// serves, or null when there is no breakdown data to total.
-export function buildStatusboardSummary_(allData, nowMs = Date.now()) {
-  if (!Array.isArray(allData?.breakdown) || allData.breakdown.length === 0) {
-    return null;
-  }
-  const portfolio = dashboardNormalizePortfolio_(allData);
-  const netAssets = Math.round(portfolio.totals.netWorthYen);
-  const daily = dashboardBuildAssetDailyChange_(portfolio.holdings);
-  const delta = daily.hasData ? Math.round(daily.totalDailyChangeYen) : null;
-  // Same denominator as the /asset 前日比合計 rate
-  // (useBalanceSheetViewModel.dailyMoveRatePct):
-  // risk-asset valuation total (stocks + funds + pensions
-  // at 評価額/現在価値, plus crypto 残高) minus the move.
-  const cryptoYen = dashboardAsArray_(
-    allData.details__portfolio_det_crpt__t0,
-  ).reduce((sum, row) => sum + dashboardToNumber_(row?.['残高']), 0);
-  const riskAssetsYen = dashboardRiskAssetsTotalYen_(portfolio.holdings) + cryptoYen;
-  const deltaPercentRaw = delta === null
-    ? null
-    : dashboardDiffRatePct_(delta, riskAssetsYen - delta);
-  return {
-    ok: true,
-    netAssets,
-    delta,
-    deltaPercent: deltaPercentRaw === null
-      ? null
-      : Math.round(deltaPercentRaw * 100) / 100,
-    asOf: statusboardAsOf_(nowMs),
-  };
-}
-
-// Serves action=statusboard_summary (token gate:
-// hasValidToken_). Reads only this project's own data
-// folder, via the aggregated CSV cache when warm and live
-// Drive reads otherwise (the same source as treemap_url).
-function serveStatusboardSummary_(parameter) {
-  if (!hasValidToken_(parameter, STATUSBOARD_TOKEN_PROPERTY)) {
-    return createJsonResponse_(JSON.stringify({ ok: false }));
-  }
-  try {
-    let allData = null;
-    const cachedCsvData = getCacheValue_('0');
-    if (cachedCsvData !== null) {
-      try {
-        allData = JSON.parse(cachedCsvData);
-      } catch (e) {
-        allData = null;
-      }
-    }
-    if (!allData || typeof allData !== 'object') {
-      allData = getAllCsvDataInFolder_();
-    }
-    const summary = buildStatusboardSummary_(allData);
-    return createJsonResponse_(JSON.stringify(summary ?? { ok: false }));
-  } catch (err) {
-    return createJsonResponse_(JSON.stringify({ ok: false }));
-  }
-}
+// StatusBoard reads dashboard_rss above; the dedicated
+// statusboard_summary action was closed 2026-12-18 because the
+// RSS item carries the same 前日比 (yen and percent).
 
 // --- Self-service cache warming (polling) ---
 // The cache used to be warmed by the ping above: the
