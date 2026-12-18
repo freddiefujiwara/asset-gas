@@ -960,9 +960,11 @@ index funds into region buckets instead of one opaque
   the stock and fund holdings rows themselves carry (the
   same aggregation as the dashboard's asset-movement block;
   cash, pension and liability moves are not included), and
-  `deltaPercent` is that move as a percentage of the
-  previous day's implied net assets (`netAssets - delta`),
-  rounded to two decimals. When no holding row carries a
+  `deltaPercent` uses the same definition as the /asset
+  balance sheet's 前日比合計 rate: the move as a percentage
+  of the previous day's risk-asset valuation total (the
+  current stocks + funds + pensions valuation plus crypto
+  balances, minus the move), rounded to two decimals. When no holding row carries a
   same-day move, `delta` and `deltaPercent` are `null`.
   `asOf` is the time the summary was computed, as ISO 8601
   with a `+09:00` offset.
