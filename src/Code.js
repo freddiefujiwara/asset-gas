@@ -29,22 +29,65 @@ export const urlFetchPacificDate_ = (nowMs) => {
 
 // Counts are buffered in execution memory and written to script
 // properties only on flush: when 50 or more are pending, when the
-// next fetch happens 10+ seconds after the first pending count, when
-// stats are read, and at the exit of the main entry points
-// (doGet/doPost and the main triggers). A flush is one getProperty +
-// one setProperty per pending day (normally one day), so a busy
-// execution no longer writes properties on every fetch. Counts from
-// an execution that dies before any flush are lost; metering is
-// best-effort and must never break the main flow.
+// next fetch happens 10+ seconds after the first pending count and
+// 20 or more are pending, when stats are read (any pending count),
+// and at the exit of the main entry points (doGet/doPost and the
+// main triggers) when 20 or more are pending. Below 20 pending at
+// exit (or on the 10-second check) the counts are discarded without
+// touching properties, so a one-fetch execution does no property
+// read/write at all. Metering is therefore best-effort and
+// under-counts small executions; it must never break the main flow.
+// A flush is one getProperty + one setProperty per pending day
+// (normally one day), held under the script lock so concurrent
+// executions cannot overwrite each other's increments.
 let urlFetchPending_ = {};
 let urlFetchPendingTotal_ = 0;
 let urlFetchPendingSinceMs_ = 0;
 let urlFetchPrunedDate_ = '';
 
+const URLFETCH_FLUSH_MIN_PENDING_ = 20;
+
+const discardUrlFetchPending_ = () => {
+  urlFetchPending_ = {};
+  urlFetchPendingTotal_ = 0;
+  urlFetchPendingSinceMs_ = 0;
+};
+
 export const flushUrlFetchCount_ = () => {
+  let lock = null;
+  let lockAcquired = false;
   try {
     if (!urlFetchPendingTotal_) return true;
     if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return false;
+    // Serialize the get+set below under the script lock so concurrent
+    // executions cannot read the same current value and overwrite
+    // each other's increments. If this execution already holds the
+    // script lock, the flush is already serialized and must not
+    // release the outer lock. If the lock cannot be obtained
+    // quickly, discard the pending counts (best-effort under-count)
+    // rather than block the main flow or write unlocked. Where
+    // LockService is unavailable (tests, other environments), flush
+    // without it instead of breaking.
+    try {
+      if (typeof LockService !== 'undefined' && LockService && LockService.getScriptLock) {
+        lock = LockService.getScriptLock();
+      }
+    } catch (err) { lock = null; }
+    if (lock && typeof lock.tryLock === 'function') {
+      let alreadyHeld = false;
+      try {
+        alreadyHeld = typeof lock.hasLock === 'function' && lock.hasLock();
+      } catch (err) { alreadyHeld = false; }
+      if (!alreadyHeld) {
+        let obtained = false;
+        try { obtained = lock.tryLock(1000); } catch (err) { obtained = false; }
+        if (!obtained) {
+          discardUrlFetchPending_();
+          return false;
+        }
+        lockAcquired = true;
+      }
+    }
     const properties = PropertiesService.getScriptProperties();
     Object.keys(urlFetchPending_).sort().forEach((date) => {
       const key = 'urlfetch_count_' + date;
@@ -68,7 +111,23 @@ export const flushUrlFetchCount_ = () => {
       });
     }
     return !urlFetchPendingTotal_;
-  } catch (err) { /* metering must never break the main flow */ return false; }
+  } catch (err) { /* metering must never break the main flow */ return false; } finally {
+    if (lockAcquired && lock && typeof lock.releaseLock === 'function') {
+      try { lock.releaseLock(); } catch (err) { /* ignore */ }
+    }
+  }
+};
+
+// Entry-point exit flush: only write properties when at least 20
+// counts are pending. Smaller pending counts are discarded, so a
+// one-fetch execution does no property read/write at all; metering
+// is best-effort and under-counts such small executions.
+export const flushUrlFetchCountAtExit_ = () => {
+  if (urlFetchPendingTotal_ < URLFETCH_FLUSH_MIN_PENDING_) {
+    discardUrlFetchPending_();
+    return true;
+  }
+  return flushUrlFetchCount_();
 };
 
 export const meterUrlFetch_ = (count) => {
@@ -76,7 +135,7 @@ export const meterUrlFetch_ = (count) => {
     const n = Math.floor(Number(count));
     if (!Number.isFinite(n) || n < 1) return;
     const nowMs = Date.now();
-    if (urlFetchPendingTotal_ > 0 && urlFetchPendingSinceMs_
+    if (urlFetchPendingTotal_ >= URLFETCH_FLUSH_MIN_PENDING_ && urlFetchPendingSinceMs_
       && nowMs - urlFetchPendingSinceMs_ >= 10000
       && !flushUrlFetchCount_()) {
       // Back off after a failed flush instead of retrying the
@@ -620,7 +679,7 @@ export function createMonthlySnapshot() {
     const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     return createSnapshotForMonth(formatMonthKey_(previousMonth));
   } finally {
-    flushUrlFetchCount_();
+    flushUrlFetchCountAtExit_();
   }
 }
 
@@ -748,7 +807,7 @@ export function preCacheAll() {
     return { status: false, deferred: true, cachedKeys };
   } finally {
     if (lock) lock.releaseLock();
-    flushUrlFetchCount_();
+    flushUrlFetchCountAtExit_();
   }
 }
 
@@ -1005,7 +1064,7 @@ export function doGet(e) {
     const status = message === 'forbidden email' ? 403 : 401;
     return createJsonResponse_(JSON.stringify({ status, error: message }));
   } finally {
-    flushUrlFetchCount_();
+    flushUrlFetchCountAtExit_();
   }
 }
 
@@ -2603,7 +2662,7 @@ export function warmCacheWhenDataReady() {
     Logger.log(`warmCacheWhenDataReady failed: ${e.message}`);
     return { warmed: false, batchKey: '', error: e.message };
   } finally {
-    flushUrlFetchCount_();
+    flushUrlFetchCountAtExit_();
   }
 }
 
@@ -3146,7 +3205,7 @@ export function updateRegionWeights() {
   try {
     return updateRegionWeightsInner_();
   } finally {
-    flushUrlFetchCount_();
+    flushUrlFetchCountAtExit_();
   }
 }
 
