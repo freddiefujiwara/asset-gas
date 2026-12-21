@@ -7,6 +7,69 @@ const FOLDER_ID = '19PDxxar-38XMlBiYC02lDb1bJh3wJRkh';
 const dataFolderId_ = () => getScriptProperty_('DATA_FOLDER_ID') || FOLDER_ID;
 const MAX_CACHE_DURATION_SECONDS = 21600;
 
+// --- UrlFetch consumption metering ---
+// Counts UrlFetchApp calls per Pacific-Time day (the daily UrlFetch
+// quota resets at midnight Pacific Time) in script properties under
+// urlfetch_count_YYYY-MM-DD, keeping the most recent 14 days. Read
+// back via action=urlfetch_stats. Metering is best-effort: a failure
+// here must never break the main flow, and it uses no UrlFetch itself.
+export const URLFETCH_COUNT_PREFIX_ = 'urlfetch_count_';
+
+export const urlFetchPacificDate_ = (nowMs) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const byType = {};
+  parts.forEach((part) => { byType[part.type] = part.value; });
+  return `${byType.year}-${byType.month}-${byType.day}`;
+};
+
+export const meterUrlFetch_ = (count) => {
+  try {
+    if (!count || count < 1) return;
+    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return;
+    const properties = PropertiesService.getScriptProperties();
+    const today = urlFetchPacificDate_(Date.now());
+    const key = URLFETCH_COUNT_PREFIX_ + today;
+    const current = parseInt(properties.getProperty(key) || '0', 10);
+    properties.setProperty(key, String((Number.isNaN(current) ? 0 : current) + count));
+    // Prune keys older than the most recent 14 days (today + 13).
+    if (properties.getProperties && properties.deleteProperty) {
+      const cutoffMs = Date.parse(`${today}T00:00:00Z`) - 13 * 24 * 60 * 60 * 1000;
+      Object.keys(properties.getProperties()).forEach((k) => {
+        const match = k.match(/^urlfetch_count_(\d{4}-\d{2}-\d{2})$/);
+        if (match && Date.parse(`${match[1]}T00:00:00Z`) < cutoffMs) {
+          properties.deleteProperty(k);
+        }
+      });
+    }
+  } catch (err) { /* metering must never break the main flow */ }
+};
+
+export const urlFetchStats_ = () => {
+  const counts = {};
+  try {
+    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return counts;
+    const all = PropertiesService.getScriptProperties().getProperties() || {};
+    Object.keys(all).sort().forEach((k) => {
+      const match = k.match(/^urlfetch_count_(\d{4}-\d{2}-\d{2})$/);
+      if (match) {
+        const n = parseInt(all[k], 10);
+        counts[match[1]] = Number.isNaN(n) ? 0 : n;
+      }
+    });
+  } catch (err) { /* return whatever was collected */ }
+  return counts;
+};
+
+export const fetchMetered_ = (...args) => {
+  meterUrlFetch_(1);
+  return UrlFetchApp.fetch(...args);
+};
+
 const FORMAT_RULES = [
   {
     match: (typeName) => typeName === 'breakdown-liability' || typeName === 'breakdown',
@@ -812,6 +875,13 @@ export function doGet(e) {
       return createJsonResponse_(
         JSON.stringify(action === 'issue_share' ? issueShareSession_() : revokeShareSession_()),
       );
+    }
+
+    // UrlFetch consumption counts, owner-only (session token or
+    // ID token, like issue_share; share tokens do not qualify).
+    if (action === 'urlfetch_stats') {
+      requireOwnerAuth_(e);
+      return createJsonResponse_(JSON.stringify({ ok: true, counts: urlFetchStats_() }));
     }
 
     if (parameters?.session_token) {
@@ -1826,7 +1896,7 @@ function getIncomeRows_() {
   if (!files.hasNext()) {
     return [];
   }
-  const exported = UrlFetchApp.fetch(
+  const exported = fetchMetered_(
     `https://www.googleapis.com/drive/v3/files/${files.next().getId()}/export?mimeType=text%2Fcsv`,
     {
       headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` },
@@ -1883,7 +1953,7 @@ function verifyGoogleIdTokenOrThrow_(idToken) {
     throw new Error('missing GOOGLE_OAUTH_CLIENT_ID');
   }
 
-  const response = UrlFetchApp.fetch(
+  const response = fetchMetered_(
     `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
     { muteHttpExceptions: true },
   );
@@ -2905,7 +2975,7 @@ export function convertPdfBlobToText_(pdfBlob) {
       .concat(pdfBlob.getBytes())
       .concat(Utilities.newBlob(`\r\n--${boundary}--`).getBytes());
     const headers = { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` };
-    const upload = UrlFetchApp.fetch(
+    const upload = fetchMetered_(
       'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
       {
         method: 'post',
@@ -2922,7 +2992,7 @@ export function convertPdfBlobToText_(pdfBlob) {
     if (!tempFileId) {
       return null;
     }
-    const exported = UrlFetchApp.fetch(
+    const exported = fetchMetered_(
       `https://www.googleapis.com/drive/v3/files/${tempFileId}/export?mimeType=text%2Fplain`,
       { headers, muteHttpExceptions: true },
     );
@@ -2951,7 +3021,7 @@ export function convertPdfBlobToText_(pdfBlob) {
  */
 export function fetchFactsheetText_(url) {
   try {
-    const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    const response = fetchMetered_(url, { muteHttpExceptions: true });
     if (response.getResponseCode() !== 200) {
       return null;
     }
