@@ -1139,7 +1139,9 @@ describe('Code.js', () => {
         expect(cache.removeAll).not.toHaveBeenCalled();
         expect(snapshots.recent).not.toHaveBeenCalled();
         expect(snapshots.full).not.toHaveBeenCalled();
-        expect(setProperty).not.toHaveBeenCalled();
+        // UrlFetch metering may write urlfetch_count_* for the auth fetch;
+        // no other script property (e.g. the warm batch key) may be written.
+        expect(setProperty.mock.calls.filter(([key]) => !key.startsWith('urlfetch_count_'))).toEqual([]);
         expect(releaseLock).toHaveBeenCalledTimes(1);
         expect(responseFor('recent').lastGood).toBe(true);
       });
@@ -1155,7 +1157,9 @@ describe('Code.js', () => {
         expect(snapshots.full).not.toHaveBeenCalled();
         expect(responseFor('recent').total).toEqual([{ balance: '14' }]);
         expect(responseFor('full').lastGood).toBe(true);
-        expect(setProperty).not.toHaveBeenCalled();
+        // UrlFetch metering may write urlfetch_count_* for the auth fetch;
+        // no other script property (e.g. the warm batch key) may be written.
+        expect(setProperty.mock.calls.filter(([key]) => !key.startsWith('urlfetch_count_'))).toEqual([]);
       });
 
       it('does not switch the pointer if chunk writes consume the publish reserve', () => {
@@ -1168,7 +1172,9 @@ describe('Code.js', () => {
         expect(cache.put).not.toHaveBeenCalled();
         expect(snapshots.recent).not.toHaveBeenCalled();
         expect(responseFor('recent').lastGood).toBe(true);
-        expect(setProperty).not.toHaveBeenCalled();
+        // UrlFetch metering may write urlfetch_count_* for the auth fetch;
+        // no other script property (e.g. the warm batch key) may be written.
+        expect(setProperty.mock.calls.filter(([key]) => !key.startsWith('urlfetch_count_'))).toEqual([]);
       });
 
       it('does not publish an empty substitute when a source XML file fails to parse', () => {
