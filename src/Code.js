@@ -27,29 +27,72 @@ export const urlFetchPacificDate_ = (nowMs) => {
   return `${byType.year}-${byType.month}-${byType.day}`;
 };
 
-export const meterUrlFetch_ = (count) => {
+// Counts are buffered in execution memory and written to script
+// properties only on flush: when 50 or more are pending, when the
+// next fetch happens 10+ seconds after the first pending count, when
+// stats are read, and at the exit of the main entry points
+// (doGet/doPost and the main triggers). A flush is one getProperty +
+// one setProperty per pending day (normally one day), so a busy
+// execution no longer writes properties on every fetch. Counts from
+// an execution that dies before any flush are lost; metering is
+// best-effort and must never break the main flow.
+let urlFetchPending_ = {};
+let urlFetchPendingTotal_ = 0;
+let urlFetchPendingSinceMs_ = 0;
+let urlFetchPrunedDate_ = '';
+
+export const flushUrlFetchCount_ = () => {
   try {
-    if (!count || count < 1) return;
-    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return;
+    if (!urlFetchPendingTotal_) return true;
+    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return false;
     const properties = PropertiesService.getScriptProperties();
+    Object.keys(urlFetchPending_).sort().forEach((date) => {
+      const key = 'urlfetch_count_' + date;
+      const current = parseInt(properties.getProperty(key) || '0', 10);
+      properties.setProperty(key, String((Number.isNaN(current) ? 0 : current) + urlFetchPending_[date]));
+      urlFetchPendingTotal_ -= urlFetchPending_[date];
+      delete urlFetchPending_[date];
+    });
+    if (!urlFetchPendingTotal_) urlFetchPendingSinceMs_ = 0;
+    // Prune keys older than the most recent 14 days (today + 13),
+    // at most once per Pacific day per execution.
     const today = urlFetchPacificDate_(Date.now());
-    const key = URLFETCH_COUNT_PREFIX_ + today;
-    const current = parseInt(properties.getProperty(key) || '0', 10);
-    properties.setProperty(key, String((Number.isNaN(current) ? 0 : current) + count));
-    // Prune keys older than the most recent 14 days (today + 13).
-    if (properties.getProperties && properties.deleteProperty) {
+    if (urlFetchPrunedDate_ !== today && properties.getProperties && properties.deleteProperty) {
+      urlFetchPrunedDate_ = today;
       const cutoffMs = Date.parse(`${today}T00:00:00Z`) - 13 * 24 * 60 * 60 * 1000;
-      Object.keys(properties.getProperties()).forEach((k) => {
+      Object.keys(properties.getProperties() || {}).forEach((k) => {
         const match = k.match(/^urlfetch_count_(\d{4}-\d{2}-\d{2})$/);
         if (match && Date.parse(`${match[1]}T00:00:00Z`) < cutoffMs) {
           properties.deleteProperty(k);
         }
       });
     }
+    return !urlFetchPendingTotal_;
+  } catch (err) { /* metering must never break the main flow */ return false; }
+};
+
+export const meterUrlFetch_ = (count) => {
+  try {
+    const n = Math.floor(Number(count));
+    if (!Number.isFinite(n) || n < 1) return;
+    const nowMs = Date.now();
+    if (urlFetchPendingTotal_ > 0 && urlFetchPendingSinceMs_
+      && nowMs - urlFetchPendingSinceMs_ >= 10000
+      && !flushUrlFetchCount_()) {
+      // Back off after a failed flush instead of retrying the
+      // property write on every following fetch.
+      urlFetchPendingSinceMs_ = nowMs;
+    }
+    if (!urlFetchPendingTotal_) urlFetchPendingSinceMs_ = nowMs;
+    const date = urlFetchPacificDate_(nowMs);
+    urlFetchPending_[date] = (urlFetchPending_[date] || 0) + n;
+    urlFetchPendingTotal_ += n;
+    if (urlFetchPendingTotal_ >= 50) flushUrlFetchCount_();
   } catch (err) { /* metering must never break the main flow */ }
 };
 
 export const urlFetchStats_ = () => {
+  flushUrlFetchCount_();
   const counts = {};
   try {
     if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) return counts;
@@ -572,9 +615,13 @@ export function createSnapshotForMonth(monthKey) {
  * refreshed for the new month.
  */
 export function createMonthlySnapshot() {
-  const now = new Date();
-  const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  return createSnapshotForMonth(formatMonthKey_(previousMonth));
+  try {
+    const now = new Date();
+    const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return createSnapshotForMonth(formatMonthKey_(previousMonth));
+  } finally {
+    flushUrlFetchCount_();
+  }
 }
 
 /**
@@ -701,6 +748,7 @@ export function preCacheAll() {
     return { status: false, deferred: true, cachedKeys };
   } finally {
     if (lock) lock.releaseLock();
+    flushUrlFetchCount_();
   }
 }
 
@@ -956,6 +1004,8 @@ export function doGet(e) {
     const message = error?.message || 'unauthorized';
     const status = message === 'forbidden email' ? 403 : 401;
     return createJsonResponse_(JSON.stringify({ status, error: message }));
+  } finally {
+    flushUrlFetchCount_();
   }
 }
 
@@ -2552,6 +2602,8 @@ export function warmCacheWhenDataReady() {
     // trigger run.
     Logger.log(`warmCacheWhenDataReady failed: ${e.message}`);
     return { warmed: false, batchKey: '', error: e.message };
+  } finally {
+    flushUrlFetchCount_();
   }
 }
 
@@ -3057,7 +3109,7 @@ const currentRegionWeightsEffectiveDate_ = () => {
  * reports updated: false — the weights simply stay one month
  * older, which the front end surfaces through effective_date.
  */
-export function updateRegionWeights() {
+function updateRegionWeightsInner_() {
   const acwiText = fetchFactsheetText_(REGION_FACTSHEET_ACWI_URL);
   const worldText = fetchFactsheetText_(REGION_FACTSHEET_WORLD_URL);
   if (!acwiText || !worldText) {
@@ -3088,6 +3140,14 @@ export function updateRegionWeights() {
     // next warm-up or TTL expiry.
   }
   return { updated: true, effectiveDate, sets };
+}
+
+export function updateRegionWeights() {
+  try {
+    return updateRegionWeightsInner_();
+  } finally {
+    flushUrlFetchCount_();
+  }
 }
 
 /**
