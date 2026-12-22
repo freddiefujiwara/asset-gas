@@ -895,6 +895,21 @@ written to this repository.
   production) as a script property; its value is never
   written to this repository.
 
+## 19.1 UrlFetch consumption counts
+
+- Endpoint: `GET /exec?action=urlfetch_stats&token=<URLFETCH_STATS_TOKEN>`
+  returns `{ ok: true, counts }` (daily UrlFetch counts, Pacific
+  Time, last 14 days).
+- It is token-gated by the dedicated stats-only
+  `URLFETCH_STATS_TOKEN` script property and fails closed while
+  unset, in the same style as the dashboard RSS / warm_cache
+  gates, so a collector needs no live owner session. Owner
+  authentication (session / ID token) also works; share tokens
+  do not, and the stats token opens nothing else. The token
+  must be set on each project (staging and production) as a
+  script property; its value is never written to this
+  repository.
+
 ## 20. Region weights (look-through allocation)
 
 The front end's "effective regional allocation" pie splits
