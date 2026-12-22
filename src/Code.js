@@ -11,7 +11,9 @@ const MAX_CACHE_DURATION_SECONDS = 21600;
 // Counts UrlFetchApp calls per Pacific-Time day (the daily UrlFetch
 // quota resets at midnight Pacific Time) in script properties under
 // urlfetch_count_YYYY-MM-DD, keeping the most recent 14 days. Read
-// back via action=urlfetch_stats. Metering is best-effort: a failure
+// back via action=urlfetch_stats (owner authentication, or the
+// dedicated URLFETCH_STATS_TOKEN stats-only token; see doGet).
+// Metering is best-effort: a failure
 // here must never break the main flow, and it uses no UrlFetch itself.
 export const URLFETCH_COUNT_PREFIX_ = 'urlfetch_count_';
 
@@ -984,10 +986,18 @@ export function doGet(e) {
       );
     }
 
-    // UrlFetch consumption counts, owner-only (session token or
-    // ID token, like issue_share; share tokens do not qualify).
+    // UrlFetch consumption counts: owner authentication (session
+    // token or ID token, like issue_share; share tokens do not
+    // qualify), or the dedicated stats-only token
+    // (URLFETCH_STATS_TOKEN script property, same pattern as
+    // statusboard-gas and the dashboard RSS / warm_cache gates
+    // above) so a collector needs no live owner session. The
+    // stats token opens nothing else and fails closed while the
+    // property is unset (hasValidToken_).
     if (action === 'urlfetch_stats') {
-      requireOwnerAuth_(e);
+      if (!hasValidToken_(parameters, 'URLFETCH_STATS_TOKEN')) {
+        requireOwnerAuth_(e);
+      }
       return createJsonResponse_(JSON.stringify({ ok: true, counts: urlFetchStats_() }));
     }
 
