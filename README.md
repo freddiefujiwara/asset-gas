@@ -57,7 +57,7 @@ This project solves these practical problems:
 1. **HTTP Handler**
    - `doGet(e)` routes incoming GET requests.
 2. **Authentication Layer**
-   - Verifies Google ID token with Google tokeninfo endpoint.
+   - Verifies the Google ID token locally as an RS256 JWT against Google's published signing keys.
    - Checks issuer, audience, expiry, email verification, and allow-list membership.
 3. **CSV Pipeline**
    - Reads all CSV files in target folder.
@@ -114,14 +114,16 @@ There is no bypass: every request must present a verified Google ID token, a val
 
 When required, token verification must pass all checks:
 
-1. token exists
+1. token exists and is a three-part RS256 JWT with a `kid`
 2. `GOOGLE_OAUTH_CLIENT_ID` script property exists
-3. Google tokeninfo returns HTTP 200
-4. `iss` is `accounts.google.com` or `https://accounts.google.com`
-5. `aud` equals configured OAuth client ID
-6. `exp` is in the future
-7. `email_verified` is true
-8. email exists and is in comma-separated allow-list from `AVAILABLE_GMAILS`
+3. `iss` is `accounts.google.com` or `https://accounts.google.com`
+4. `aud` equals configured OAuth client ID
+5. `exp` is in the future (60-second clock skew), `nbf`/`iat` are not
+   implausibly in the future
+6. `email_verified` is true
+7. email exists and is in comma-separated allow-list from `AVAILABLE_GMAILS`
+8. the RS256 signature verifies against Google's signing key for the
+   token's `kid` (see 11.2)
 
 ## 3.4 Response Patterns
 
@@ -365,7 +367,7 @@ The default path tries assembled cache, then the part caches, then the last-good
 
 - Missing token -> `missing id token`
 - Missing OAuth client ID property -> `missing GOOGLE_OAUTH_CLIENT_ID`
-- Google verification non-200 -> `token verification failed`
+- Malformed token, bad signature, or unknown signing key -> `token verification failed`
 - Invalid issuer/audience/expiry/email checks -> specific messages
 - Email not in allow list -> `forbidden email` (mapped to status 403)
 
@@ -575,6 +577,10 @@ Required properties:
 
 Optional properties:
 
+- `GOOGLE_JWKS_JSON`
+  - cached Google signing keys (JWKS JSON) for local ID-token
+    verification; written automatically on key rotation, may be
+    seeded by hand.
 - `NO_CACHE`
   - `true` bypasses cache reads in `doGet` and always loads from Drive.
   - any other value keeps normal cache-read behavior.
@@ -663,13 +669,11 @@ Then re-authorize with deploying account (because executeAs is USER_DEPLOYING).
 Web App access is `ANYONE_ANONYMOUS`, and the application-level auth gate is inside `doGet`.
 So practical access is controlled by ID token + allow list.
 
-## 11.2 Token verification endpoint
+## 11.2 Token verification
 
-Uses Google endpoint:
-
-- `https://oauth2.googleapis.com/tokeninfo?id_token=<token>`
-
-Because this is remote verification, app requires external request scope.
+The ID token is verified locally as an RS256 JWT against Google's published signing keys: the `GOOGLE_JWKS_JSON` script property first, then an embedded public-key snapshot. UrlFetch is spent only when a token arrives with an unknown `kid` (key rotation), to fetch `https://www.googleapis.com/oauth2/v3/certs` once and cache it in `GOOGLE_JWKS_JSON`; if that fetch fails, verification fails closed. There is no tokeninfo call, so sign-in keeps working while the UrlFetch quota is exhausted.
+The external request scope is still required for the Drive CSV
+exports and the occasional JWKS fetch.
 
 ---
 

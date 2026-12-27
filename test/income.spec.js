@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DUMMY_FAMILY_CONFIG_JSON } from './dummyFamilyConfig.js';
+import { TEST_JWKS_JSON, mintIdToken, sha256Digest } from './jwtTestHelper.js';
+
+const validToken = (claims = {}, header = {}) => mintIdToken(
+  { aud: 'client-id', email: 'allowed@example.com', ...claims }, header,
+);
+
 
 // Tests for action=income and parseIncomeValues_.
 // The income figures live in a Google Sheets file named "income"
@@ -78,6 +84,7 @@ describe('income', () => {
       NO_CACHE: 'false',
       AVAILABLE_GMAILS: 'allowed@example.com',
       GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+      GOOGLE_JWKS_JSON: TEST_JWKS_JSON,
       FAMILY_CONFIG_JSON: DUMMY_FAMILY_CONFIG_JSON,
     };
 
@@ -98,18 +105,7 @@ describe('income', () => {
             getContentText: () => csvText,
           };
         }
-        return {
-          getResponseCode: () => 200,
-          getContentText: () =>
-            JSON.stringify({
-              iss: 'accounts.google.com',
-              aud: 'client-id',
-              exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-              email_verified: 'true',
-              email: 'allowed@example.com',
-              sub: 'sub-id',
-            }),
-        };
+        throw new Error('unexpected UrlFetch: ' + url);
       }),
     };
 
@@ -132,8 +128,8 @@ describe('income', () => {
     global.Utilities = {
       parseCsv: vi.fn(parseCsvMock),
       DigestAlgorithm: { SHA_256: 'SHA_256' },
-      computeDigest: vi.fn((algo, str) =>
-        Array.from({ length: 32 }, (_, i) => String(str).charCodeAt(i % String(str).length) % 128)),
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: vi.fn(sha256Digest),
       getUuid: vi.fn(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}`),
     };
 
@@ -157,7 +153,7 @@ describe('income', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'income' },
-      headers: { Authorization: 'Bearer <redacted>' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual({
       cash_out: [],
@@ -199,7 +195,7 @@ describe('income', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'income' },
-      headers: { Authorization: 'Bearer <redacted>' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual({ income: [], cash_out: [] });
   });
@@ -209,7 +205,7 @@ describe('income', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'income' },
-      headers: { Authorization: 'Bearer <redacted>' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual({ income: [], cash_out: [] });
   });

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as Code from '../src/Code.js';
+import { TEST_JWKS_JSON, mintIdToken, sha256Digest } from './jwtTestHelper.js';
+
+const validToken = (claims = {}, header = {}) => mintIdToken(
+  { aud: 'client-id', email: 'allowed@example.com', ...claims }, header,
+);
+
 
 const BREAKDOWN_CSV = [
   'category,amount_yen,percentage',
@@ -85,11 +91,15 @@ describe('Monthly snapshots', () => {
       NO_CACHE: 'true',
       AVAILABLE_GMAILS: 'allowed@example.com',
       GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+      GOOGLE_JWKS_JSON: TEST_JWKS_JSON,
     };
 
     global.PropertiesService = {
       getScriptProperties: vi.fn(() => ({
         getProperty: vi.fn((key) => scriptProperties[key] ?? ''),
+        setProperty: vi.fn((key, value) => { scriptProperties[key] = String(value); }),
+        getProperties: vi.fn(() => ({ ...scriptProperties })),
+        deleteProperty: vi.fn((key) => { delete scriptProperties[key]; }),
       })),
     };
 
@@ -125,6 +135,9 @@ describe('Monthly snapshots', () => {
     };
 
     global.Utilities = {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: vi.fn(sha256Digest),
       parseCsv: vi.fn((csv) => {
         if (!csv) return [[]];
         const lines = csv.split('\n').filter((line) => line.trim() !== '');
@@ -540,7 +553,7 @@ describe('Monthly snapshots', () => {
         '',
       ].join('\n');
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       const payload = JSON.parse(
         global.ContentService.createTextOutput.mock.calls.at(-1)[0],

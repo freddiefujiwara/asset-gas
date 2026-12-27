@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as Code from '../src/Code.js';
 import { DUMMY_FAMILY_CONFIG_JSON } from './dummyFamilyConfig.js';
+import {
+  TEST_JWKS_JSON, mintIdToken, tamperIdToken, sha256Digest, sha256Hex,
+} from './jwtTestHelper.js';
+
+const validToken = (claims = {}, header = {}) => mintIdToken(
+  { aud: 'client-id', email: 'allowed@example.com', ...claims }, header,
+);
+
 
 describe('Code.js', () => {
   let scriptProperties;
@@ -13,12 +21,16 @@ describe('Code.js', () => {
       NO_CACHE: 'false',
       AVAILABLE_GMAILS: 'allowed@example.com',
       GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+      GOOGLE_JWKS_JSON: TEST_JWKS_JSON,
       FAMILY_CONFIG_JSON: DUMMY_FAMILY_CONFIG_JSON,
     };
 
     global.PropertiesService = {
       getScriptProperties: vi.fn(() => ({
         getProperty: vi.fn((key) => scriptProperties[key] ?? ''),
+        setProperty: vi.fn((key, value) => { scriptProperties[key] = String(value); }),
+        getProperties: vi.fn(() => ({ ...scriptProperties })),
+        deleteProperty: vi.fn((key) => { delete scriptProperties[key]; }),
       })),
     };
 
@@ -66,6 +78,9 @@ describe('Code.js', () => {
 
     // Mock Utilities
     global.Utilities = {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: vi.fn(sha256Digest),
       parseCsv: vi.fn((csv) => {
         // Simple mock of CSV parsing
         if (!csv) return [[]];
@@ -472,7 +487,7 @@ describe('Code.js', () => {
       no_cache: true,
     };
     it('should return all CSV data keyed by filename when no parameters are provided', () => {
-      const e = { parameter: {}, headers: { Authorization: 'Bearer token-value' } };
+      const e = { parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } };
       Code.doGet(e);
 
       expect(global.DriveApp.getFolderById).toHaveBeenCalledWith('19PDxxar-38XMlBiYC02lDb1bJh3wJRkh');
@@ -482,7 +497,7 @@ describe('Code.js', () => {
     it('should return the family config for action=family_config', () => {
       Code.doGet({
         parameter: { action: 'family_config' },
-        headers: { Authorization: 'Bearer dummy-token' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify(JSON.parse(DUMMY_FAMILY_CONFIG_JSON)),
@@ -498,7 +513,7 @@ describe('Code.js', () => {
     });
 
     it('should return all CSV data when e.parameter is null', () => {
-      Code.doGet({ parameter: null, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: null, headers: { Authorization: 'Bearer ' + validToken() } });
       expect(global.DriveApp.getFolderById).toHaveBeenCalled();
     });
 
@@ -516,7 +531,7 @@ describe('Code.js', () => {
         return null;
       });
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(cache.get).toHaveBeenCalledWith('0');
       expect(cache.get).toHaveBeenCalledWith('mfcf');
@@ -564,7 +579,7 @@ describe('Code.js', () => {
 
       Code.doGet({
         parameter: { scope: 'recent' },
-        headers: { Authorization: 'Bearer token-value' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
 
       const output = JSON.parse(
@@ -592,7 +607,7 @@ describe('Code.js', () => {
 
       Code.doGet({
         parameter: { scope: 'recent' },
-        headers: { Authorization: 'Bearer <redacted>' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
 
       const output = JSON.parse(
@@ -621,7 +636,7 @@ describe('Code.js', () => {
 
       Code.doGet({
         parameter: { scope: 'recent' },
-        headers: { Authorization: 'Bearer <redacted>' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
 
       const output = JSON.parse(
@@ -652,7 +667,7 @@ describe('Code.js', () => {
 
       Code.doGet({
         parameter: { scope: 'recent' },
-        headers: { Authorization: 'Bearer <redacted>' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
 
       const output = JSON.parse(
@@ -671,7 +686,7 @@ describe('Code.js', () => {
       scriptProperties.NO_CACHE = 'true';
       const cache = global.CacheService.getScriptCache();
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(cache.get).not.toHaveBeenCalled();
       expect(global.DriveApp.getFolderById).toHaveBeenCalled();
@@ -686,7 +701,7 @@ describe('Code.js', () => {
         return null;
       });
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(global.DriveApp.getFolderById).toHaveBeenCalled();
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE));
@@ -699,14 +714,14 @@ describe('Code.js', () => {
     it('should fallback to folder data when CacheService is unavailable', () => {
       delete global.CacheService;
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token-value' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(global.DriveApp.getFolderById).toHaveBeenCalled();
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE));
     });
 
     it('should return all CSV data when other parameters are provided', () => {
-      const e = { parameter: { unknown: 'value' }, headers: { Authorization: 'Bearer token-value' } };
+      const e = { parameter: { unknown: 'value' }, headers: { Authorization: 'Bearer ' + validToken() } };
       Code.doGet(e);
 
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE));
@@ -722,16 +737,18 @@ describe('Code.js', () => {
       expect(global.DriveApp.getFolderById).not.toHaveBeenCalled();
     });
 
-    it('should validate auth token when DEBUG is not true', () => {
+    it('should validate auth token locally when DEBUG is not true', () => {
       scriptProperties.DEBUG = 'false';
       Code.doGet({
         parameter: {},
-        headers: { Authorization: 'Bearer token-value' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
 
-      expect(global.UrlFetchApp.fetch).toHaveBeenCalledWith(
-        'https://oauth2.googleapis.com/tokeninfo?id_token=token-value',
-        { muteHttpExceptions: true },
+      // No tokeninfo (or any auth) fetch: verification is local.
+      const fetchedUrls = global.UrlFetchApp.fetch.mock.calls.map(([url]) => String(url));
+      expect(fetchedUrls.some((url) => url.includes('tokeninfo'))).toBe(false);
+      expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
+        JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE),
       );
     });
 
@@ -739,32 +756,30 @@ describe('Code.js', () => {
       scriptProperties.DEBUG = 'false';
       Code.doGet({
         parameter: {},
-        headers: { authorization: 'Bearer token-lowercase' },
+        headers: { authorization: 'Bearer ' + validToken() },
       });
 
-      expect(global.UrlFetchApp.fetch).toHaveBeenCalledWith(
-        'https://oauth2.googleapis.com/tokeninfo?id_token=token-lowercase',
-        { muteHttpExceptions: true },
+      expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
+        JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE),
       );
     });
 
     it('should support id_token query parameter when authorization header is missing', () => {
       scriptProperties.DEBUG = 'false';
       Code.doGet({
-        parameter: { id_token: 'token-from-query' },
+        parameter: { id_token: validToken() },
         headers: {},
       });
 
-      expect(global.UrlFetchApp.fetch).toHaveBeenCalledWith(
-        'https://oauth2.googleapis.com/tokeninfo?id_token=token-from-query',
-        { muteHttpExceptions: true },
+      expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
+        JSON.stringify(EXPECTED_LIVE_DATA_RESPONSE),
       );
     });
 
     it('should return all CSV data when only id_token parameter is provided', () => {
       scriptProperties.DEBUG = 'false';
       Code.doGet({
-        parameter: { id_token: 'token-from-query' },
+        parameter: { id_token: validToken() },
         headers: {},
       });
 
@@ -792,7 +807,7 @@ describe('Code.js', () => {
     it('should return 401 when GOOGLE_OAUTH_CLIENT_ID is missing', () => {
       scriptProperties.DEBUG = 'false';
       scriptProperties.GOOGLE_OAUTH_CLIENT_ID = '';
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'missing GOOGLE_OAUTH_CLIENT_ID' }),
@@ -801,12 +816,10 @@ describe('Code.js', () => {
 
     it('should return 401 when token verification fails', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 400,
-        getContentText: () => '',
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + tamperIdToken(validToken()) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'token verification failed' }),
       );
@@ -814,18 +827,10 @@ describe('Code.js', () => {
 
     it('should return 401 for invalid issuer', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'bad-issuer',
-          aud: 'client-id',
-          exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-          email_verified: 'true',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ iss: 'bad-issuer' }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'invalid iss' }),
       );
@@ -833,18 +838,10 @@ describe('Code.js', () => {
 
     it('should return 401 for invalid audience', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'invalid-aud',
-          exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-          email_verified: 'true',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ aud: 'invalid-aud' }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'invalid aud' }),
       );
@@ -852,18 +849,10 @@ describe('Code.js', () => {
 
     it('should return 401 for expired tokens', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          exp: `${Math.floor(Date.now() / 1000) - 1}`,
-          email_verified: 'true',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ exp: Math.floor(Date.now() / 1000) - 3600 }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'token expired' }),
       );
@@ -871,37 +860,21 @@ describe('Code.js', () => {
 
     it('should return 401 for non numeric exp', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          exp: 'abc',
-          email_verified: 'true',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ exp: 'abc' }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'token expired' }),
       );
     });
 
-
     it('should return 401 when exp is missing', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          email_verified: 'true',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ exp: undefined }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'token expired' }),
       );
@@ -909,18 +882,10 @@ describe('Code.js', () => {
 
     it('should return 401 when email is not verified', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-          email_verified: 'false',
-          email: 'allowed@example.com',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ email_verified: 'false' }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'email not verified' }),
       );
@@ -928,18 +893,10 @@ describe('Code.js', () => {
 
     it('should return 401 when email is missing', () => {
       scriptProperties.DEBUG = 'false';
-      global.UrlFetchApp.fetch.mockReturnValueOnce({
-        getResponseCode: () => 200,
-        getContentText: () => JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-          email_verified: true,
-          email: '',
-        }),
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({ email_verified: true, email: '' }) },
       });
-
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'missing email' }),
       );
@@ -948,7 +905,7 @@ describe('Code.js', () => {
     it('should return 403 for non-whitelisted email', () => {
       scriptProperties.DEBUG = 'false';
       scriptProperties.AVAILABLE_GMAILS = 'other@example.com';
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 403, error: 'forbidden email' }),
@@ -958,7 +915,7 @@ describe('Code.js', () => {
     it('should allow trimmed and lower-cased whitelist entries', () => {
       scriptProperties.DEBUG = 'false';
       scriptProperties.AVAILABLE_GMAILS = '  ALLOWED@example.com  , second@example.com';
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
+      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer ' + validToken() } });
 
       expect(global.DriveApp.getFolderById).toHaveBeenCalled();
     });
@@ -969,7 +926,10 @@ describe('Code.js', () => {
         throw 'boom';
       });
 
-      Code.doGet({ parameter: {}, headers: { Authorization: 'Bearer token' } });
+      Code.doGet({
+        parameter: {},
+        headers: { Authorization: 'Bearer ' + validToken({}, { kid: 'unknown-kid' }) },
+      });
 
       expect(global.ContentService.createTextOutput).toHaveBeenCalledWith(
         JSON.stringify({ status: 401, error: 'unauthorized' }),
@@ -996,10 +956,11 @@ describe('Code.js', () => {
     });
 
     it('should handle f=preCacheAll when authenticated', () => {
-      const e = { parameter: { f: 'preCacheAll' }, headers: { Authorization: 'Bearer token-value' } };
+      const e = { parameter: { f: 'preCacheAll' }, headers: { Authorization: 'Bearer ' + validToken() } };
       Code.doGet(e);
 
-      expect(global.UrlFetchApp.fetch).toHaveBeenCalled();
+      // Auth is local JWT verification now: no tokeninfo fetch.
+      expect(global.UrlFetchApp.fetch).not.toHaveBeenCalled();
       expect(global.CacheService.getScriptCache).toHaveBeenCalled();
       const payload = JSON.parse(global.ContentService.createTextOutput.mock.lastCall[0]);
       expect(payload).toEqual({ status: true, cachedKeys: expect.arrayContaining(['0', 'payload:recent:meta', 'payload:full:meta']) });
@@ -1119,7 +1080,7 @@ describe('Code.js', () => {
         });
       };
       const responseFor = (scope) => {
-        Code.doGet({ parameter: { scope }, headers: { Authorization: 'Bearer token-value' } });
+        Code.doGet({ parameter: { scope }, headers: { Authorization: 'Bearer ' + validToken() } });
         return JSON.parse(global.ContentService.createTextOutput.mock.lastCall[0]);
       };
 
@@ -1360,17 +1321,14 @@ describe('Code.js', () => {
     let mockDataFolder;
     let uuidCounter = 0;
 
-    const shareHashOf = (token) =>
-      Array.from({ length: 32 }, (_, i) => token.charCodeAt(i % token.length) % 128)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+    const shareHashOf = (token) => sha256Hex(token);
 
     const lastJson = () => JSON.parse(global.ContentService.createTextOutput.mock.calls.at(-1)[0]);
 
     const issueToken = () => {
       Code.doGet({
         parameter: { action: 'issue_share' },
-        headers: { Authorization: 'Bearer owner-token' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
       return lastJson().share_token;
     };
@@ -1424,8 +1382,8 @@ describe('Code.js', () => {
       global.Utilities = {
         ...global.Utilities,
         DigestAlgorithm: { SHA_256: 'SHA_256' },
-        computeDigest: vi.fn((algo, str) =>
-          Array.from({ length: 32 }, (_, i) => String(str).charCodeAt(i % String(str).length) % 128)),
+        Charset: { UTF_8: 'UTF_8' },
+        computeDigest: vi.fn(sha256Digest),
         getUuid: vi.fn(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}`),
       };
     });
@@ -1598,7 +1556,7 @@ describe('Code.js', () => {
       const token = issueToken();
       Code.doGet({
         parameter: { action: 'revoke_share' },
-        headers: { Authorization: 'Bearer owner-token' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
       expect(lastJson()).toEqual({ revoked: true });
       expect(shareRecords()[0].revoked_at).not.toBe('');
@@ -1611,10 +1569,7 @@ describe('Code.js', () => {
     let filesByName;
     let uuidCounter = 0;
 
-    const hashOf = (token) =>
-      Array.from({ length: 32 }, (_, i) => token.charCodeAt(i % token.length) % 128)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+    const hashOf = (token) => sha256Hex(token);
 
     const lastJson = () => JSON.parse(global.ContentService.createTextOutput.mock.calls.at(-1)[0]);
 
@@ -1636,7 +1591,7 @@ describe('Code.js', () => {
     const exchange = () => {
       Code.doGet({
         parameter: { action: 'exchange_session' },
-        headers: { Authorization: 'Bearer owner-token' },
+        headers: { Authorization: 'Bearer ' + validToken() },
       });
       return lastJson().session_token;
     };
@@ -1668,8 +1623,8 @@ describe('Code.js', () => {
       global.Utilities = {
         ...global.Utilities,
         DigestAlgorithm: { SHA_256: 'SHA_256' },
-        computeDigest: vi.fn((algo, str) =>
-          Array.from({ length: 32 }, (_, i) => String(str).charCodeAt(i % String(str).length) % 128)),
+        Charset: { UTF_8: 'UTF_8' },
+        computeDigest: vi.fn(sha256Digest),
         getUuid: vi.fn(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}`),
       };
     });

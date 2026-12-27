@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DUMMY_FAMILY_CONFIG, DUMMY_FAMILY_CONFIG_JSON } from './dummyFamilyConfig.js';
+import { TEST_JWKS_JSON, mintIdToken, sha256Digest } from './jwtTestHelper.js';
+
+const validToken = (claims = {}, header = {}) => mintIdToken(
+  { aud: 'client-id', email: 'allowed@example.com', ...claims }, header,
+);
+
 
 // Tests for action=family_config and getFamilyConfig_.
 // The module caches the parsed config per execution, so every
@@ -27,6 +33,7 @@ describe('family config', () => {
       NO_CACHE: 'false',
       AVAILABLE_GMAILS: 'allowed@example.com',
       GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+      GOOGLE_JWKS_JSON: TEST_JWKS_JSON,
       FAMILY_CONFIG_JSON: DUMMY_FAMILY_CONFIG_JSON,
     };
 
@@ -40,18 +47,7 @@ describe('family config', () => {
     };
 
     global.UrlFetchApp = {
-      fetch: vi.fn(() => ({
-        getResponseCode: () => 200,
-        getContentText: () =>
-          JSON.stringify({
-            iss: 'accounts.google.com',
-            aud: 'client-id',
-            exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-            email_verified: 'true',
-            email: 'allowed@example.com',
-            sub: 'sub-id',
-          }),
-      })),
+      fetch: vi.fn(() => { throw new Error('UrlFetch must not be called'); }),
     };
 
     global.MimeType = { CSV: 'text/csv' };
@@ -77,8 +73,8 @@ describe('family config', () => {
           .map((line) => line.split(','));
       }),
       DigestAlgorithm: { SHA_256: 'SHA_256' },
-      computeDigest: vi.fn((algo, str) =>
-        Array.from({ length: 32 }, (_, i) => String(str).charCodeAt(i % String(str).length) % 128)),
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: vi.fn(sha256Digest),
       getUuid: vi.fn(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}`),
     };
 
@@ -111,7 +107,7 @@ describe('family config', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'family_config' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual(DUMMY_FAMILY_CONFIG);
   });
@@ -124,21 +120,9 @@ describe('family config', () => {
 
   it('rejects a caller whose email is not allowed', async () => {
     const Code = await importCode();
-    global.UrlFetchApp.fetch.mockReturnValue({
-      getResponseCode: () => 200,
-      getContentText: () =>
-        JSON.stringify({
-          iss: 'accounts.google.com',
-          aud: 'client-id',
-          exp: `${Math.floor(Date.now() / 1000) + 3600}`,
-          email_verified: 'true',
-          email: 'other@example.com',
-          sub: 'sub-id',
-        }),
-    });
     Code.doGet({
       parameter: { action: 'family_config' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken({ email: 'other@example.com' }) },
     });
     expect(lastJson()).toEqual({ status: 403, error: 'forbidden email' });
   });
@@ -147,7 +131,7 @@ describe('family config', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'issue_share' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     const shareToken = lastJson().share_token;
     expect(shareToken).toBeTruthy();
@@ -169,7 +153,7 @@ describe('family config', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'exchange_session' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     const sessionToken = lastJson().session_token;
     expect(sessionToken).toBeTruthy();
@@ -186,7 +170,7 @@ describe('family config', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'family_config' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual({ status: 401, error: 'family config is not configured' });
   });
@@ -196,7 +180,7 @@ describe('family config', () => {
     const Code = await importCode();
     Code.doGet({
       parameter: { action: 'family_config' },
-      headers: { Authorization: 'Bearer dummy-token' },
+      headers: { Authorization: 'Bearer ' + validToken() },
     });
     expect(lastJson()).toEqual({ status: 401, error: 'family config is invalid' });
   });
