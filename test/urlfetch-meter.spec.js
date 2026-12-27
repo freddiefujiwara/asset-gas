@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as Code from '../src/Code.js';
+import { TEST_JWKS_JSON, mintIdToken, sha256Digest } from './jwtTestHelper.js';
 
 // UrlFetch consumption metering: daily counts in script properties
 // under urlfetch_count_YYYY-MM-DD (Pacific Time), read back through
@@ -40,6 +41,11 @@ beforeEach(() => {
   global.UrlFetchApp = {
     fetch: vi.fn(() => ({ getResponseCode: () => 200, getContentText: () => '{}' })),
     fetchAll: vi.fn((requests) => requests.map(() => ({ getResponseCode: () => 200 }))),
+  };
+  global.Utilities = {
+    DigestAlgorithm: { SHA_256: 'SHA_256' },
+    Charset: { UTF_8: 'UTF_8' },
+    computeDigest: sha256Digest,
   };
   global.ContentService = {
     MimeType: { JSON: 'JSON', JAVASCRIPT: 'JAVASCRIPT' },
@@ -261,26 +267,20 @@ describe('action=urlfetch_stats', () => {
     installProperties({
       AVAILABLE_GMAILS: 'owner@example.com',
       GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+      GOOGLE_JWKS_JSON: TEST_JWKS_JSON,
       [todayKey()]: '5',
     });
-    global.UrlFetchApp.fetch = vi.fn(() => ({
-      getResponseCode: () => 200,
-      getContentText: () => JSON.stringify({
-        iss: 'accounts.google.com',
-        aud: 'client-id',
-        exp: String(Math.floor(Date.now() / 1000) + 3600),
-        email_verified: 'true',
-        email: 'owner@example.com',
-        sub: 'sub-id',
-      }),
-    }));
+    // Local JWT verification: the ID-token check spends no fetch.
+    global.UrlFetchApp.fetch = vi.fn(() => { throw new Error('unexpected UrlFetch'); });
   };
 
-  it('answers for the owner (the ID-token check fetch itself is counted)', () => {
+  it('answers for the owner (the ID-token check itself is not counted)', () => {
     installAuth();
     const today = Code.urlFetchPacificDate_(Date.now());
-    const out = Code.doGet({ parameter: { action: 'urlfetch_stats', id_token: 'good-token' } });
-    expect(JSON.parse(out.text)).toEqual({ ok: true, counts: { [today]: 6 } });
+    const idToken = mintIdToken({ aud: 'client-id', email: 'owner@example.com' });
+    const out = Code.doGet({ parameter: { action: 'urlfetch_stats', id_token: idToken } });
+    expect(JSON.parse(out.text)).toEqual({ ok: true, counts: { [today]: 5 } });
+    expect(global.UrlFetchApp.fetch).not.toHaveBeenCalled();
   });
 
   it('rejects unauthenticated callers', () => {
